@@ -11,6 +11,8 @@ terraform {
 
 provider "azurerm" {
   features {}
+  subscription_id = "cd16a107-8e5c-44c3-b4a9-31ddf0f3fcb3"
+  tenant_id       = "22b3e157-073a-4750-94d6-5590a9c15e8a"
 }
 
 # 1. Crear un Grupo de Recursos
