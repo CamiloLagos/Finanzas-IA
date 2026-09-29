@@ -41,6 +41,8 @@ export async function saveStateToCosmos(endpoint, key, userId, state) {
       cards: state.cards || [],
       vehicleLoans: state.vehicleLoans || [],
       friends: state.friends || [],
+      fixedSalary: state.fixedSalary || 0,
+      recurringBills: state.recurringBills || [],
       updatedAt: new Date().toISOString()
     };
 
@@ -76,11 +78,13 @@ export async function loadStateFromCosmos(endpoint, key, userId) {
       return { 
         success: true, 
         state: {
-          balance: resource.balance,
-          transactions: resource.transactions,
-          cards: resource.cards,
-          vehicleLoans: resource.vehicleLoans,
-          friends: resource.friends
+          balance: resource.balance !== undefined ? resource.balance : 0,
+          transactions: resource.transactions || [],
+          cards: resource.cards || [],
+          vehicleLoans: resource.vehicleLoans || [],
+          friends: resource.friends || [],
+          fixedSalary: resource.fixedSalary || 0,
+          recurringBills: resource.recurringBills || []
         }
       };
     } else {

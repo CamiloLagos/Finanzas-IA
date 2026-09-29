@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { Wallet, CreditCard, Car, Users, TrendingUp, TrendingDown, DollarSign, Landmark, ArrowUpRight, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
+import { useState } from 'react';
+import { Wallet, CreditCard, TrendingUp, TrendingDown, DollarSign, Landmark, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
+import { calculateInstallmentPayment } from '../utils/financialMath';
 
 export default function Dashboard({ 
   transactions, 
@@ -137,7 +138,6 @@ export default function Dashboard({
   // 5. DETERMINAR PENDIENTES Y OBLIGACIONES DEL MES
   const getObligationsList = () => {
     const list = [];
-    const dateTodayStr = new Date().toISOString().substring(0, 10);
 
     // A. Verificar Salario Fijo
     if (fixedSalary > 0) {
@@ -183,19 +183,21 @@ export default function Dashboard({
       });
     });
 
-    // C. Verificar Cuotas de Tarjetas de Crédito (Diferidos del mes)
+    // C. Verificar Cuotas de Tarjetas de Crédito (Diferidos y Compras a 1 Cuota del mes)
     cards.forEach(card => {
       const deferredItems = card.deferredPurchases || [];
       if (deferredItems.length > 0) {
         let cardInstallmentAmount = 0;
         deferredItems.forEach(item => {
-          const principal = item.amount / item.installments;
-          cardInstallmentAmount += principal;
+          const details = calculateInstallmentPayment(item);
+          cardInstallmentAmount += details.total;
         });
 
         // Buscar si ya se liquidó la tarjeta este mes
         const isPaid = monthlyTransactions.some(t => 
-          t.type === 'card_payment' && t.description.toLowerCase().includes('abono a diferidos') && t.targetName === card.name
+          t.type === 'card_payment' && 
+          t.description.toLowerCase().includes('abono a diferidos') && 
+          t.targetName && t.targetName.toLowerCase() === card.name.toLowerCase()
         );
 
         list.push({
@@ -207,6 +209,51 @@ export default function Dashboard({
           action: () => {
             if (window.confirm(`¿Deseas pagar la cuota de diferidos de la tarjeta ${card.name} por ${formatMoney(cardInstallmentAmount)}? Esto deducirá el valor de tu saldo disponible y avanzará las cuotas de tus compras diferidas.`)) {
               onProcessMonthlyBilling(card.name, selectedMonth);
+            }
+          }
+        });
+      }
+
+      // Compras a 1 cuota de la tarjeta en el ciclo actual
+      const singleInstallmentTxs = monthlyTransactions.filter(t => 
+        t.type === 'expense' &&
+        t.targetName &&
+        t.targetName.toLowerCase() === card.name.toLowerCase() &&
+        (!t.installments || t.installments <= 1)
+      );
+      const singleInstallmentTotal = singleInstallmentTxs.reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
+      const singleCardAmount = singleInstallmentTotal > 0 
+        ? singleInstallmentTotal 
+        : (deferredItems.length === 0 && card.balance >= 1 ? card.balance : 0);
+
+      if (singleCardAmount >= 1) {
+        const isSinglePaid = monthlyTransactions.some(t =>
+          t.type === 'card_payment' &&
+          t.targetName &&
+          t.targetName.toLowerCase() === card.name.toLowerCase() &&
+          !t.description.toLowerCase().includes('abono a diferidos')
+        );
+
+        list.push({
+          id: `card-single-${card.name}`,
+          name: `Compras del mes (1 cuota): Tarjeta ${card.name}`,
+          amount: singleCardAmount,
+          type: 'card_payment',
+          isPaid: isSinglePaid,
+          action: () => {
+            if (window.confirm(`¿Deseas pagar las compras a 1 cuota de la tarjeta ${card.name} por ${formatMoney(singleCardAmount)}? Esto deducirá el valor de tu saldo disponible y saldará la tarjeta.`)) {
+              const safeDay = Math.min(card.paymentDay || 5, 28);
+              onAddTransaction({
+                id: Date.now().toString(),
+                type: 'card_payment',
+                amount: singleCardAmount,
+                category: 'Servicios',
+                description: `Pago Tarjeta: ${card.name} (Compras a 1 cuota)`,
+                date: `${selectedMonth}-${String(safeDay).padStart(2, '0')}`,
+                targetName: card.name,
+                installments: 1,
+                interestRate: 0
+              });
             }
           }
         });

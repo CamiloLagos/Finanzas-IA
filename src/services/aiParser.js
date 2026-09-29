@@ -14,14 +14,9 @@ function normalizeText(text) {
 /**
  * Realiza peticiones a la API de Gemini intentando múltiples modelos de forma secuencial en caso de error 404.
  */
-async function callGeminiAPI(apiKey, contents, generationConfig = {}) {
+async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs = 20000) {
   const models = [
-    'gemini-3.5-flash',
-    'gemini-3.1-flash-lite',
-    'gemini-3-flash-preview',
-    'gemini-2.5-flash-lite',
     'gemini-1.5-flash',
-    'gemini-1.5-flash-latest',
     'gemini-2.0-flash',
     'gemini-1.5-pro'
   ];
@@ -29,6 +24,9 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}) {
   let lastError = null;
 
   for (const model of models) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
     try {
       console.log(`Intentando conectar con el modelo Gemini: ${model}...`);
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
@@ -37,7 +35,8 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}) {
         body: JSON.stringify({
           contents,
           generationConfig
-        })
+        }),
+        signal: controller.signal
       });
 
       if (response.status === 404) {
@@ -46,9 +45,13 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}) {
         continue;
       }
 
+      if (response.status === 429) {
+        throw new Error("Límite de cuota excedido para Gemini API (429). Por favor, espera unos momentos o verifica los límites de tu clave.");
+      }
+
       if (!response.ok) {
         const errText = await response.text();
-        throw new Error(`Error en la API (${response.status}): ${errText}`);
+        throw new Error(`Error en la API de Gemini (${response.status}): ${errText}`);
       }
 
       const data = await response.json();
@@ -57,12 +60,20 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}) {
         return responseText;
       }
     } catch (error) {
-      console.error(`Error con el modelo ${model}:`, error);
-      lastError = error;
+      if (error.name === 'AbortError') {
+        const timeoutError = new Error(`Tiempo de espera agotado (${timeoutMs / 1000}s) al consultar el modelo ${model}.`);
+        console.error(timeoutError);
+        lastError = timeoutError;
+      } else {
+        console.error(`Error con el modelo ${model}:`, error);
+        lastError = error;
+      }
+    } finally {
+      clearTimeout(timeoutId);
     }
   }
 
-  throw lastError || new Error("No se pudo obtener respuesta de ningún modelo de Gemini.");
+  throw lastError || new Error("No se pudo obtener respuesta de ningún modelo de Gemini. Verifica tu conexión de red o API key.");
 }
 
 /**

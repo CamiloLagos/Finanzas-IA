@@ -1,101 +1,7 @@
-import React, { useState } from 'react';
-import { Plus, Search, Filter, Trash2, Calendar, FileText, ArrowUpRight, ArrowDownLeft, Upload, Sparkles, CheckCircle, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw } from 'lucide-react';
 import { parseDocumentWithGemini } from '../services/aiParser';
-
-// Helper to check if a parsed transaction is a duplicate of an existing one
-const checkIfDuplicate = (tx, transactionsList = [], cardsList = []) => {
-  if (!tx) return false;
-
-  const normalizeText = (text) => {
-    if (!text) return '';
-    return text
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "") // Remove accents
-      .replace(/[^a-z0-9]/g, "")      // Keep only alphanumeric characters
-      .trim();
-  };
-
-  const isSimilar = (desc1, desc2) => {
-    const clean1 = normalizeText(desc1);
-    const clean2 = normalizeText(desc2);
-    if (!clean1 || !clean2) return false;
-    return clean1 === clean2 || clean1.includes(clean2) || clean2.includes(clean1);
-  };
-
-  const amountTolerance = 5;
-  const isAmountMatch = (amt1, amt2) => {
-    return Math.abs((parseFloat(amt1) || 0) - (parseFloat(amt2) || 0)) <= amountTolerance;
-  };
-
-  const txAmount = parseFloat(tx.amount) || 0;
-  const txDescription = tx.description || '';
-  const txInstallments = parseInt(tx.installments, 10) || 1;
-  const txTargetName = tx.targetName || '';
-  const txType = tx.type || 'expense';
-
-  // 1. Check active credit card deferred purchases
-  if (txTargetName && txInstallments > 1) {
-    const matchingCard = cardsList.find(
-      c => normalizeText(c.name) === normalizeText(txTargetName)
-    );
-    if (matchingCard && matchingCard.deferredPurchases) {
-      const isDeferredDuplicate = matchingCard.deferredPurchases.some(dp => {
-        const dpAmount = parseFloat(dp.amount) || 0;
-        const dpInstallments = parseInt(dp.installments, 10) || 1;
-        return isSimilar(dp.description, txDescription) &&
-               isAmountMatch(dpAmount, txAmount) &&
-               dpInstallments === txInstallments;
-      });
-      if (isDeferredDuplicate) return true;
-    }
-  }
-
-  // Helper to calculate target adjusted date (matching adjustExpenseDate from App.jsx)
-  const getAdjustedDate = (txDate, targetName, cardsList) => {
-    const today = new Date();
-    const nextMonth = new Date(today.getFullYear(), today.getMonth() + 2, 0);
-    let finalDate = nextMonth.toISOString().split('T')[0];
-
-    if (targetName) {
-      const card = cardsList.find(c => c.name.toLowerCase() === targetName.toLowerCase());
-      if (card) {
-        const payDay = card.paymentDay || 30;
-        const targetDate = new Date(today.getFullYear(), today.getMonth() + 1, payDay);
-        finalDate = targetDate.toISOString().split('T')[0];
-      }
-    }
-    return finalDate;
-  };
-
-  const txOriginalDate = tx.date || '';
-  const txAdjustedDate = txType === 'expense' ? getAdjustedDate(txOriginalDate, txTargetName, cardsList) : txOriginalDate;
-
-  const formatDate = (d) => {
-    if (!d) return '';
-    return d.split('T')[0];
-  };
-
-  // 2. Check regular transactions (date, type, amount, similar description, target card name)
-  const isRegularDuplicate = transactionsList.some(t => {
-    if (t.type !== txType) return false;
-
-    const tAmount = parseFloat(t.amount) || 0;
-    if (!isAmountMatch(tAmount, txAmount)) return false;
-
-    const tTargetName = t.targetName || '';
-    if (normalizeText(tTargetName) !== normalizeText(txTargetName)) return false;
-
-    const tDate = formatDate(t.date);
-    const isDateMatch = (tDate && txOriginalDate && tDate === formatDate(txOriginalDate)) || 
-                        (tDate && txAdjustedDate && tDate === formatDate(txAdjustedDate));
-    if (!isDateMatch) return false;
-
-    return isSimilar(t.description, txDescription);
-  });
-
-  return isRegularDuplicate;
-};
+import { isDuplicateTransaction } from '../utils/financialMath';
 
 export default function Transactions({ 
   transactions, 
@@ -209,7 +115,7 @@ export default function Transactions({
       
       if (extracted && extracted.length > 0) {
         setPreviewTransactions(extracted.map((tx, idx) => {
-          const isDuplicate = checkIfDuplicate(tx, transactions, cards);
+          const isDuplicate = isDuplicateTransaction(tx, transactions, cards);
           return {
             ...tx,
             id: Date.now().toString() + idx,
@@ -262,8 +168,7 @@ export default function Transactions({
     const isCard = type === 'expense' && selectedCard !== '';
     const isPayment = type === 'card_payment' || type === 'loan_payment';
 
-    onAddTransaction({
-      id: Date.now().toString(),
+    const candidateTx = {
       type,
       amount: parseFloat(amount),
       category: type === 'income' ? 'Ingresos' : (isPayment ? 'Servicios' : category),
@@ -272,6 +177,16 @@ export default function Transactions({
       targetName: (type === 'expense' || isPayment) ? selectedCard : '',
       installments: isCard ? parseInt(installments, 10) : 1,
       interestRate: isCard ? parseFloat(interestRate) : 0
+    };
+
+    if (isDuplicateTransaction(candidateTx, transactions, cards)) {
+      const confirmAdd = window.confirm("Esta transacción parece estar duplicada (mismo concepto, monto y fecha aproximada). ¿Deseas registrarla de todas formas?");
+      if (!confirmAdd) return;
+    }
+
+    onAddTransaction({
+      id: Date.now().toString(),
+      ...candidateTx
     });
 
     // Reset Form
@@ -644,7 +559,7 @@ export default function Transactions({
       <div className="glass-card">
         <h3 style={{ marginBottom: '20px' }}>Historial de Movimientos</h3>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr', gap: '10px', marginBottom: '20px' }}>
+        <div className="transaction-filters-grid">
           <div style={{ position: 'relative' }}>
             <Search size={16} style={{ position: 'absolute', left: '10px', top: '12px', color: 'var(--text-muted)' }} />
             <input 
@@ -742,12 +657,12 @@ export default function Transactions({
                         display: 'flex', 
                         alignItems: 'center', 
                         gap: '4px',
-                        color: (tx.type === 'income' || tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_receive_payback' || tx.type === 'friend_payback' || tx.type === 'friend_borrow') ? 'var(--color-green)' : 'var(--color-red)'
+                        color: (tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'var(--color-green)' : 'var(--color-red)'
                       }}>
-                        {(tx.type === 'income' || tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_receive_payback' || tx.type === 'friend_payback' || tx.type === 'friend_borrow') ? (
+                        {(tx.type === 'income' || tx.type === 'friend_receive_payback') ? (
                           <ArrowUpRight size={14} />
                         ) : (
-                          <ArrowDownLeft size={14} />
+                          <ArrowDownRight size={14} />
                         )}
                         {formatMoney(tx.amount)}
                       </div>

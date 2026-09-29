@@ -43,5 +43,7 @@ terraform.rc
 .env*.local
 .env.local
 .env.development.local
-.env.test.local
 .env.production.local
+
+# Agent Teamwork internal state
+.agents/
