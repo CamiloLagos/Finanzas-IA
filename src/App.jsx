@@ -6,23 +6,28 @@ import Transactions from './components/Transactions';
 import AiChat from './components/AiChat';
 import IntegrationPanel from './components/IntegrationPanel';
 import Settings from './components/Settings';
-import { startTelegramPolling, stopTelegramPolling, sendTelegramMessage } from './services/telegramBot';
-import { parseTransactionTextLocal, parseTransactionTextGemini } from './services/aiParser';
-import { saveStateToCosmos, loadStateFromCosmos } from './services/cosmosSync';
+import { loadStateFromApi, saveStateToApi, getCurrentUser } from './services/apiSync';
 import { calculateInstallmentPayment, getLocalDateISO } from './utils/financialMath';
-import { applyTransaction, revertTransaction, mergeRemoteTransactions } from './utils/transactionEngine';
+import {
+  applyTransaction,
+  revertTransaction,
+  mergeRemoteTransactions,
+  upsertCardInList,
+  upsertVehicleLoanInList
+} from './utils/transactionEngine';
 
-// Credenciales por defecto cargadas de variables de entorno locales (seguras)
-const DEFAULT_COSMOS_ENDPOINT = import.meta.env.VITE_COSMOS_ENDPOINT || '';
-const DEFAULT_COSMOS_KEY = import.meta.env.VITE_COSMOS_KEY || '';
-const DEFAULT_COSMOS_USERID = import.meta.env.VITE_COSMOS_USERID || 'hogar-lagos';
+// Claves que versiones anteriores guardaban en el navegador. Los secretos ahora viven solo en la API.
+const LEGACY_SECRET_KEYS = ['fin_cosmos_endpoint', 'fin_cosmos_key', 'fin_cosmos_user_id', 'fin_telegram_token', 'telegram_last_update_id'];
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const cosmosEtagRef = useRef(null);
-  // true cuando la carga inicial desde Cosmos terminó (o no hay documento): habilita el autoguardado
+  // true cuando la carga inicial desde la nube terminó (o no hay documento): habilita el autoguardado
   const [cloudReady, setCloudReady] = useState(false);
+  // Estado de la sincronización con la API: loading | synced | saving | offline | unauthorized | error
+  const [syncStatus, setSyncStatus] = useState({ status: 'loading', message: 'Conectando con la nube...', lastSyncedAt: null });
+  const [currentUser, setCurrentUser] = useState(null);
   
   // Financial State
   const [balance, setBalance] = useState(0);
@@ -35,12 +40,6 @@ export default function App() {
   
   // Settings / Keys
   const [geminiApiKey, setGeminiApiKey] = useState('');
-  const [telegramToken, setTelegramToken] = useState('');
-  const [telegramStatus, setTelegramStatus] = useState({ status: 'inactive', message: '' });
-  
-  const [cosmosEndpoint, setCosmosEndpoint] = useState('');
-  const [cosmosKey, setCosmosKey] = useState('');
-  const [cosmosUserId, setCosmosUserId] = useState('hogar-lagos');
 
   // Chat History
   const [chatHistory, setChatHistory] = useState([]);
@@ -69,14 +68,11 @@ export default function App() {
     const localVehicles = localStorage.getItem('fin_vehicles');
     const localFriends = localStorage.getItem('fin_friends');
     const localGeminiKey = localStorage.getItem('fin_gemini_key');
-    const localTelegramToken = localStorage.getItem('fin_telegram_token');
     const localChatHistory = localStorage.getItem('fin_chat_history');
     const localFixedSalary = localStorage.getItem('fin_fixed_salary');
     
-    // Cargar credenciales guardadas o usar las de Azure por defecto
-    const localCosmosEndpoint = localStorage.getItem('fin_cosmos_endpoint') || DEFAULT_COSMOS_ENDPOINT;
-    const localCosmosKey = localStorage.getItem('fin_cosmos_key') || DEFAULT_COSMOS_KEY;
-    const localCosmosUserId = localStorage.getItem('fin_cosmos_user_id') || DEFAULT_COSMOS_USERID;
+    // Borrar secretos que versiones anteriores dejaban en el navegador (clave de Cosmos, token del bot)
+    LEGACY_SECRET_KEYS.forEach(k => localStorage.removeItem(k));
 
     if (localBalance) setBalance(parseFloat(localBalance));
     if (localTransactions) setTransactions(JSON.parse(localTransactions));
@@ -84,7 +80,6 @@ export default function App() {
     if (localVehicles) setVehicleLoans(JSON.parse(localVehicles));
     if (localFriends) setFriends(JSON.parse(localFriends));
     if (localGeminiKey) setGeminiApiKey(localGeminiKey);
-    if (localTelegramToken) setTelegramToken(localTelegramToken);
     if (localChatHistory) setChatHistory(JSON.parse(localChatHistory));
     if (localFixedSalary) setFixedSalary(parseFloat(localFixedSalary));
     
@@ -100,48 +95,44 @@ export default function App() {
       setRecurringBills(defaultBills);
     }
     
-    setCosmosEndpoint(localCosmosEndpoint);
-    setCosmosKey(localCosmosKey);
-    setCosmosUserId(localCosmosUserId);
-    
     if (!localBalance && !localTransactions && !localCards && !localVehicles && !localFriends) {
       loadDemoData();
     }
     
-    // NUEVO: Cargar los datos desde Azure Cosmos DB automáticamente al iniciar
-    loadInitialDataFromCloud(localCosmosEndpoint, localCosmosKey, localCosmosUserId);
+    // Cargar los datos de la nube (API) al iniciar
+    loadInitialDataFromCloud();
+    getCurrentUser().then(setCurrentUser);
 
     setInitialLoadDone(true);
   }, []);
 
-  // Carga inicial asíncrona desde Azure Cosmos DB
-  const loadInitialDataFromCloud = async (endpoint, key, userId) => {
-    if (!endpoint || !key) return;
+  // Carga inicial asíncrona desde la API (/api/state)
+  const loadInitialDataFromCloud = async () => {
     setCloudReady(false);
     cosmosEtagRef.current = null;
-    try {
-      console.log("Cargando datos iniciales desde Azure Cosmos DB...");
-      const result = await loadStateFromCosmos(endpoint, key, userId);
-      if (result.success) {
-        cosmosEtagRef.current = result.etag || null;
-        setBalance(result.state.balance);
-        setTransactions(result.state.transactions);
-        setCards(result.state.cards.map(c => ({ ...c, deferredPurchases: c.deferredPurchases || [] })));
-        setVehicleLoans(result.state.vehicleLoans);
-        setFriends(result.state.friends);
-        if (result.state.fixedSalary !== undefined) setFixedSalary(result.state.fixedSalary);
-        if (result.state.recurringBills) setRecurringBills(result.state.recurringBills);
-        console.log("✅ Datos sincronizados desde la base de datos de Azure.");
-        setCloudReady(true);
-      } else if (result.error === 'no_found' || (result.error || '').startsWith('Documento no encontrado')) {
-        console.log("No se detectaron datos en Azure Cosmos DB, usando almacenamiento local.");
-        setCloudReady(true);
-      } else {
-        // Error de red/permisos: no se habilita el autoguardado para no sobrescribir la nube a ciegas.
-        console.warn("No se pudo leer Cosmos DB; el autoguardado queda en pausa hasta recargar:", result.error);
-      }
-    } catch (error) {
-      console.error("Error al realizar la sincronización inicial con Cosmos DB:", error);
+    setSyncStatus({ status: 'loading', message: 'Conectando con la nube...', lastSyncedAt: null });
+    const result = await loadStateFromApi();
+    if (result.success) {
+      cosmosEtagRef.current = result.etag || null;
+      setBalance(result.state.balance);
+      setTransactions(result.state.transactions);
+      setCards(result.state.cards.map(c => ({ ...c, deferredPurchases: c.deferredPurchases || [] })));
+      setVehicleLoans(result.state.vehicleLoans);
+      setFriends(result.state.friends);
+      if (result.state.fixedSalary !== undefined) setFixedSalary(result.state.fixedSalary);
+      if (result.state.recurringBills) setRecurringBills(result.state.recurringBills);
+      setCloudReady(true);
+      setSyncStatus({ status: 'synced', message: 'Datos sincronizados con la nube.', lastSyncedAt: new Date().toISOString() });
+    } else if (result.error === 'no_found') {
+      setCloudReady(true);
+      setSyncStatus({ status: 'synced', message: 'Sin datos previos en la nube: se creará el registro con tu próximo cambio.', lastSyncedAt: null });
+    } else if (result.unauthorized) {
+      setSyncStatus({ status: 'unauthorized', message: 'Tu sesión expiró o tu cuenta no tiene acceso. Inicia sesión de nuevo.', lastSyncedAt: null });
+    } else {
+      // Sin API (p. ej. `npm run dev` sin SWA) o error de red: modo local, sin autoguardado
+      // para no sobrescribir la nube a ciegas.
+      console.warn("No se pudo leer la nube; modo local:", result.error);
+      setSyncStatus({ status: 'offline', message: 'Sin conexión con la nube: los cambios se guardan solo en este dispositivo.', lastSyncedAt: null });
     }
   };
 
@@ -178,11 +169,6 @@ export default function App() {
 
   useEffect(() => {
     if (!initialLoadDone) return;
-    localStorage.setItem('fin_telegram_token', telegramToken);
-  }, [telegramToken, initialLoadDone]);
-
-  useEffect(() => {
-    if (!initialLoadDone) return;
     localStorage.setItem('fin_chat_history', JSON.stringify(chatHistory));
   }, [chatHistory, initialLoadDone]);
 
@@ -196,33 +182,22 @@ export default function App() {
     localStorage.setItem('fin_recurring_bills', JSON.stringify(recurringBills));
   }, [recurringBills, initialLoadDone]);
 
-  // Persistir configs de Cosmos DB
-  useEffect(() => {
-    if (!initialLoadDone) return;
-    localStorage.setItem('fin_cosmos_endpoint', cosmosEndpoint);
-  }, [cosmosEndpoint, initialLoadDone]);
+  const markSynced = () => setSyncStatus({
+    status: 'synced',
+    message: 'Todos los cambios están guardados en la nube.',
+    lastSyncedAt: new Date().toISOString()
+  });
 
+  // Sincronización automática de cambios con la nube vía /api/state (Debounced 1.2s)
   useEffect(() => {
     if (!initialLoadDone) return;
-    localStorage.setItem('fin_cosmos_key', cosmosKey);
-  }, [cosmosKey, initialLoadDone]);
-
-  useEffect(() => {
-    if (!initialLoadDone) return;
-    localStorage.setItem('fin_cosmos_user_id', cosmosUserId);
-  }, [cosmosUserId, initialLoadDone]);
-
-  // Sincronización automática de cambios a Cosmos DB (Debounced 1.2s)
-  useEffect(() => {
-    if (!initialLoadDone) return;
-    if (!cosmosEndpoint || !cosmosKey || !cosmosUserId) return;
 
     // No guardar hasta que la carga inicial desde la nube termine: si no, un estado viejo de
     // localStorage podría sobrescribir (upsert sin etag) lo que se agregó desde otro proceso.
     if (!cloudReady) return;
 
     const timer = setTimeout(async () => {
-      console.log("Sincronizando cambios con Azure Cosmos DB...");
+      setSyncStatus(prev => ({ ...prev, status: 'saving', message: 'Guardando cambios...' }));
       const buildPayload = (fin) => ({
         balance: fin.balance,
         transactions: fin.transactions,
@@ -233,14 +208,17 @@ export default function App() {
         recurringBills
       });
       try {
-        const res = await saveStateToCosmos(cosmosEndpoint, cosmosKey, cosmosUserId, buildPayload(financialRef.current), {
+        const res = await saveStateToApi(buildPayload(financialRef.current), {
           etag: cosmosEtagRef.current
         });
         if (res.success) {
           cosmosEtagRef.current = res.etag || null;
+          markSynced();
+        } else if (res.unauthorized) {
+          setSyncStatus({ status: 'unauthorized', message: 'Tu sesión expiró: inicia sesión de nuevo para guardar en la nube.', lastSyncedAt: null });
         } else if (res.conflict) {
-          console.warn("Conflicto 412 al sincronizar con Cosmos DB; integrando cambios remotos...");
-          const fresh = await loadStateFromCosmos(cosmosEndpoint, cosmosKey, cosmosUserId);
+          console.warn("Conflicto 412 al sincronizar; integrando cambios remotos...");
+          const fresh = await loadStateFromApi();
           if (fresh.success) {
             cosmosEtagRef.current = fresh.etag || null;
             // Reaplica (con su efecto en saldos y tarjetas) las transacciones que solo existen en la nube.
@@ -251,34 +229,28 @@ export default function App() {
             if (mergedCount > 0) {
               commitFinancialState(merged);
             }
-            const retryRes = await saveStateToCosmos(
-              cosmosEndpoint,
-              cosmosKey,
-              cosmosUserId,
-              buildPayload(merged),
-              { etag: cosmosEtagRef.current }
-            );
+            const retryRes = await saveStateToApi(buildPayload(merged), { etag: cosmosEtagRef.current });
             if (retryRes.success) {
               cosmosEtagRef.current = retryRes.etag || null;
+              markSynced();
             } else {
               console.error("No se pudo guardar tras integrar cambios remotos:", retryRes.error);
+              setSyncStatus({ status: 'error', message: `No se pudo guardar: ${retryRes.error}`, lastSyncedAt: null });
             }
+          } else {
+            setSyncStatus({ status: 'error', message: `Conflicto al guardar y no se pudo recargar: ${fresh.error}`, lastSyncedAt: null });
           }
+        } else {
+          setSyncStatus({ status: 'error', message: `No se pudo guardar: ${res.error}`, lastSyncedAt: null });
         }
       } catch (err) {
-        console.error("Auto-sync error Cosmos DB:", err);
+        console.error("Auto-sync error:", err);
+        setSyncStatus({ status: 'error', message: 'Error inesperado al guardar en la nube.', lastSyncedAt: null });
       }
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, cosmosEndpoint, cosmosKey, cosmosUserId, initialLoadDone, cloudReady]);
-
-  // Clean up Telegram Bot Polling when app unmounts
-  useEffect(() => {
-    return () => {
-      stopTelegramPolling();
-    };
-  }, []);
+  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, initialLoadDone, cloudReady]);
 
   // DEMO DATA SEEDER
   const loadDemoData = () => {
@@ -355,9 +327,6 @@ export default function App() {
     setFriends([]);
     setChatHistory([]);
     setRecurringBills([]);
-    localStorage.removeItem('telegram_last_update_id');
-    stopTelegramPolling();
-    setTelegramStatus({ status: 'inactive', message: '' });
   };
 
   const importData = (importedState) => {
@@ -369,14 +338,6 @@ export default function App() {
     if (importedState.fixedSalary !== undefined) setFixedSalary(importedState.fixedSalary);
     if (importedState.chatHistory) setChatHistory(importedState.chatHistory);
     if (importedState.recurringBills) setRecurringBills(importedState.recurringBills);
-  };
-
-  const handleSaveCosmosConfig = (config) => {
-    setCosmosEndpoint(config.endpoint);
-    setCosmosKey(config.key);
-    setCosmosUserId(config.userId);
-    // Con otra base/documento el etag anterior ya no aplica: recargar antes de volver a guardar.
-    loadInitialDataFromCloud(config.endpoint, config.key, config.userId);
   };
 
 
@@ -399,11 +360,31 @@ export default function App() {
 
   // CARD MANAGEMENT
   const handleAddCard = (newCard) => {
+    const cleanLast4 = String(newCard.last4 || '').replace(/\D/g, '').slice(-4);
     const cardWithDeferred = {
       ...newCard,
+      last4: cleanLast4.length === 4 ? cleanLast4 : '',
       deferredPurchases: newCard.deferredPurchases || []
     };
     setCards(prev => [...prev, cardWithDeferred]);
+  };
+
+  const handleUpdateCardLast4 = (cardName, last4) => {
+    const cleanLast4 = String(last4 || '').replace(/\D/g, '').slice(-4);
+    const normalized = cleanLast4.length === 4 ? cleanLast4 : '';
+    setCards(prev => prev.map(c =>
+      c.name === cardName ? { ...c, last4: normalized } : c
+    ));
+  };
+
+  const handleUpsertCard = (cardData) => {
+    let outcome = 'created';
+    setCards(prev => {
+      const res = upsertCardInList(prev, cardData);
+      outcome = res.action;
+      return res.cards;
+    });
+    return outcome;
   };
 
   const handleRemoveCard = (cardName) => {
@@ -494,6 +475,16 @@ export default function App() {
     setVehicleLoans(prev => [...prev, newLoan]);
   };
 
+  const handleUpsertVehicleLoan = (loanData) => {
+    let outcome = 'created';
+    setVehicleLoans(prev => {
+      const res = upsertVehicleLoanInList(prev, loanData);
+      outcome = res.action;
+      return res.vehicleLoans;
+    });
+    return outcome;
+  };
+
   const handleRemoveVehicleLoan = (loanName) => {
     setVehicleLoans(prev => prev.filter(v => v.name !== loanName));
   };
@@ -564,51 +555,6 @@ export default function App() {
     handleAddTransaction(tx);
   };
 
-  // TELEGRAM BOT RUNNER CONTROLLERS
-  const handleStartTelegram = (token) => {
-    setTelegramToken(token);
-    
-    const onMessage = async (msg) => {
-      let result;
-      const currentFinancialState = {
-        balance: parseFloat(localStorage.getItem('fin_balance') || '0'),
-        transactions: JSON.parse(localStorage.getItem('fin_transactions') || '[]'),
-        cards: JSON.parse(localStorage.getItem('fin_cards') || '[]'),
-        vehicleLoans: JSON.parse(localStorage.getItem('fin_vehicles') || '[]'),
-        friends: JSON.parse(localStorage.getItem('fin_friends') || '[]'),
-        fixedSalary: parseFloat(localStorage.getItem('fin_fixed_salary') || '0')
-      };
-
-      if (geminiApiKey) {
-        result = await parseTransactionTextGemini(msg.text, geminiApiKey, currentFinancialState);
-      } else {
-        result = parseTransactionTextLocal(msg.text, currentFinancialState);
-      }
-
-      if (result && result.success) {
-        handleRegisterParsedTransaction(result);
-        await sendTelegramMessage(msg.token, msg.chatId, `🤖 *Aura AI:*\n\n${result.replyMessage}`);
-      } else {
-        await sendTelegramMessage(msg.token, msg.chatId, 
-          `❌ No logré registrar el movimiento. \n\nIntenta escribirlo de nuevo con montos y conceptos claros, por ejemplo:\n` +
-          `• "gasto 12000 en bus"\n` +
-          `• "le presté 40000 a Juan"`
-        );
-      }
-    };
-
-    const onStatus = (statusUpdate) => {
-      setTelegramStatus(statusUpdate);
-    };
-
-    startTelegramPolling(token, onMessage, onStatus);
-  };
-
-  const handleStopTelegram = () => {
-    stopTelegramPolling();
-    setTelegramStatus({ status: 'inactive', message: 'Detenido por el usuario.' });
-  };
-
   const financialState = {
     balance,
     transactions,
@@ -665,6 +611,22 @@ export default function App() {
             <SettingsIcon size={16} /> Ajustes
           </button>
         </nav>
+        <button
+          type="button"
+          className={`sync-pill sync-${syncStatus.status}`}
+          title={syncStatus.message}
+          onClick={() => setActiveTab('settings')}
+        >
+          <span className="sync-dot" />
+          {{
+            loading: 'Conectando',
+            synced: 'Sincronizado',
+            saving: 'Guardando',
+            offline: 'Sin conexión',
+            unauthorized: 'Sesión expirada',
+            error: 'Error al guardar'
+          }[syncStatus.status] || 'Nube'}
+        </button>
       </header>
 
       {/* Contenido Principal */}
@@ -693,6 +655,7 @@ export default function App() {
             onAddCard={handleAddCard}
             onRemoveCard={handleRemoveCard}
             onPayCard={handlePayCard}
+            onUpdateCardLast4={handleUpdateCardLast4}
             onAddVehicleLoan={handleAddVehicleLoan}
             onRemoveVehicleLoan={handleRemoveVehicleLoan}
             onPayVehicleLoan={handlePayVehicleLoan}
@@ -700,6 +663,10 @@ export default function App() {
             onRemoveFriendDebt={handleRemoveFriendDebt}
             onPayFriendDebt={handlePayFriendDebt}
             onProcessMonthlyBilling={handleProcessMonthlyBilling}
+            geminiApiKey={geminiApiKey}
+            financialState={financialState}
+            onUpsertCard={handleUpsertCard}
+            onUpsertVehicleLoan={handleUpsertVehicleLoan}
           />
         )}
 
@@ -725,10 +692,6 @@ export default function App() {
 
         {activeTab === 'integrations' && (
           <IntegrationPanel
-            telegramToken={telegramToken}
-            telegramStatus={telegramStatus}
-            onStartTelegram={handleStartTelegram}
-            onStopTelegram={handleStopTelegram}
             onRegisterParsedTransaction={handleRegisterParsedTransaction}
             geminiApiKey={geminiApiKey}
             financialState={financialState}
@@ -743,11 +706,10 @@ export default function App() {
             onClearAllData={clearAllData}
             onImportData={importData}
             financialState={financialState}
-            // Props de Cosmos DB
-            cosmosEndpoint={cosmosEndpoint}
-            cosmosKey={cosmosKey}
-            cosmosUserId={cosmosUserId}
-            onSaveCosmosConfig={handleSaveCosmosConfig}
+            // Sesión y sincronización con la nube
+            syncStatus={syncStatus}
+            currentUser={currentUser}
+            onRetrySync={loadInitialDataFromCloud}
             // Props de Salario
             fixedSalary={fixedSalary}
             onSaveFixedSalary={(val) => setFixedSalary(val)}

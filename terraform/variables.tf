@@ -31,3 +31,35 @@ variable "tags" {
     ManagedBy   = "Terraform"
   }
 }
+
+variable "household_id" {
+  type        = string
+  description = "ID del documento del hogar en Cosmos DB"
+  default     = "hogar-lagos"
+}
+
+variable "app_timezone" {
+  type        = string
+  description = "Zona horaria del hogar para fechar movimientos registrados por la API"
+  default     = "America/Bogota"
+}
+
+variable "telegram_bot_token" {
+  type        = string
+  description = "Token del bot de Telegram (@BotFather)"
+  default     = ""
+  sensitive   = true
+}
+
+variable "telegram_allowed_chat_ids" {
+  type        = string
+  description = "IDs de chat de Telegram autorizados, separados por coma"
+  default     = ""
+}
+
+variable "gemini_api_key" {
+  type        = string
+  description = "Clave de Gemini para interpretar mensajes (opcional: sin ella se usa el parser local)"
+  default     = ""
+  sensitive   = true
+}

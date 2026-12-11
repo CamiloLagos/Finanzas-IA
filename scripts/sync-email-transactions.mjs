@@ -53,6 +53,7 @@ function buildInspectSummary(state) {
     balance: state.balance || 0,
     cards: (state.cards || []).map(c => ({
       name: c.name,
+      last4: c.last4 || '',
       balance: c.balance || 0,
       cutoffDay: c.cutoffDay || 15,
       paymentDay: c.paymentDay || 30,

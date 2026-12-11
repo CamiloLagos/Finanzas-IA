@@ -1,0 +1,15 @@
+{
+  "name": "finai-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "API de FinAI (Azure Static Web Apps managed functions)",
+  "type": "module",
+  "main": "src/functions/*.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@azure/cosmos": "^4.9.3",
+    "@azure/functions": "^4.10.0"
+  }
+}

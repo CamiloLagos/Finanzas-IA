@@ -19,3 +19,9 @@ output "cosmosdb_primary_key" {
   description = "La Clave Principal de tu base de datos Azure Cosmos DB"
   sensitive   = true
 }
+
+output "telegram_webhook_secret" {
+  value       = random_password.telegram_webhook_secret.result
+  description = "Secreto del webhook de Telegram (lo usa scripts/telegram-webhook.mjs)"
+  sensitive   = true
+}

@@ -753,3 +753,34 @@ tr:hover td {
   }
 }
 
+
+/* Indicador de sincronización con la nube (cabecera) */
+.sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border, rgba(255, 255, 255, 0.08));
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sync-synced { color: var(--color-green, #10b981); }
+.sync-saving, .sync-loading { color: var(--color-teal, #14b8a6); }
+.sync-saving .sync-dot, .sync-loading .sync-dot { animation: sync-pulse 1s ease-in-out infinite; }
+.sync-offline { color: var(--color-yellow, #f59e0b); }
+.sync-unauthorized, .sync-error { color: var(--color-red, #ef4444); }
+@keyframes sync-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}

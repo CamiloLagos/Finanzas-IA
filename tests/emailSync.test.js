@@ -87,6 +87,43 @@ describe('applyBatch', () => {
     expect(skipped[0].reason).toBe('skipped_duplicate');
   });
 
+  it('resuelve T.Cred *9351 por last4 y detecta duplicado frente a movimiento con nombre canónico', () => {
+    const initial = {
+      ...state(),
+      cards: [{ name: 'Visa Bancolombia', last4: '9351', balance: 0, cutoffDay: 15, paymentDay: 5, deferredPurchases: [] }],
+      transactions: [{
+        id: 'existing-1',
+        type: 'expense',
+        amount: 201800,
+        description: 'MERCPAGO MERCADOLIBR',
+        date: '2026-12-10',
+        targetName: 'Visa Bancolombia'
+      }]
+    };
+
+    const { added, skipped } = applyBatch(initial, [
+      valid({
+        sourceEmailId: 'mail-dup-9351',
+        amount: 'COP201.800,00',
+        description: 'MERCPAGO*MERCADOLIBR',
+        date: '2026-12-10',
+        targetName: 'T.Cred *9351'
+      }),
+      valid({
+        sourceEmailId: 'mail-new-9351',
+        amount: 85000,
+        description: 'Farmatodo',
+        date: '2026-12-11',
+        targetName: '*9351'
+      })
+    ], batchOpts);
+
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0].reason).toBe('skipped_duplicate');
+    expect(added).toHaveLength(1);
+    expect(added[0].targetName).toBe('Visa Bancolombia');
+  });
+
   it('no muta el estado de entrada', () => {
     const s = state();
     const snapshot = structuredClone(s);

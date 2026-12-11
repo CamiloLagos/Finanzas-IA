@@ -1,0 +1,4 @@
+node_modules/
+# Copias generadas por scripts/build-api.mjs desde src/ (no editar aquí)
+src/shared/
+local.settings.json

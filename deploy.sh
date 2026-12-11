@@ -53,10 +53,20 @@ if [ $? -ne 0 ]; then
 fi
 echo "✅ Compilación completada con éxito."
 
+# Paso 2b: Preparar la API (managed functions)
+echo ""
+echo "Step 2b: Preparando la API (api/)..."
+node scripts/build-api.mjs && (cd api && npm install --omit=dev --no-audit --no-fund)
+if [ $? -ne 0 ]; then
+    echo "❌ Error al preparar la API (scripts/build-api.mjs / npm install en api/)."
+    exit 1
+fi
+echo "✅ API lista."
+
 # Paso 3: Desplegar en Azure Static Web Apps
 echo ""
 echo "Step 3: Subiendo el build a Azure..."
-npx @azure/static-web-apps-cli deploy ./dist --env production --deployment-token "$DEPLOYMENT_TOKEN"
+npx @azure/static-web-apps-cli deploy ./dist --api-location ./api --api-language node --api-version 20 --env production --deployment-token "$DEPLOYMENT_TOKEN"
 if [ $? -ne 0 ]; then
     echo "❌ Error al subir la aplicación a Azure."
     exit 1

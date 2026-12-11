@@ -30,7 +30,27 @@ resource "azurerm_static_web_app" "static_web_app" {
   sku_tier            = "Free"
   sku_size            = "Free"
 
+  # Variables de entorno de la API (carpeta api/, managed functions). Los secretos viven solo aquí,
+  # nunca en el navegador.
+  app_settings = {
+    COSMOS_ENDPOINT           = azurerm_cosmosdb_account.cosmos_account.endpoint
+    COSMOS_KEY                = azurerm_cosmosdb_account.cosmos_account.primary_key
+    HOUSEHOLD_ID              = var.household_id
+    ALLOWED_ROLE              = "familia"
+    APP_TIMEZONE              = var.app_timezone
+    TELEGRAM_BOT_TOKEN        = var.telegram_bot_token
+    TELEGRAM_WEBHOOK_SECRET   = random_password.telegram_webhook_secret.result
+    TELEGRAM_ALLOWED_CHAT_IDS = var.telegram_allowed_chat_ids
+    GEMINI_API_KEY            = var.gemini_api_key
+  }
+
   tags = var.tags
+}
+
+# Secreto que Telegram envía en cada llamada al webhook (X-Telegram-Bot-Api-Secret-Token)
+resource "random_password" "telegram_webhook_secret" {
+  length  = 48
+  special = false
 }
 
 # 3. Crear Cuenta de Azure Cosmos DB (Plan Gratis)
@@ -53,14 +73,7 @@ resource "azurerm_cosmosdb_account" "cosmos_account" {
     failover_priority = 0
   }
 
-  # Regla CORS para permitir conexiones directas desde el navegador (SPA client-side)
-  cors_rule {
-    allowed_origins    = ["*"]
-    allowed_methods    = ["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"]
-    allowed_headers    = ["*"]
-    exposed_headers    = ["*"]
-    max_age_in_seconds = 86400
-  }
+  # Sin regla CORS: el navegador ya no se conecta directo a Cosmos DB; solo la API (servidor).
 
   tags = var.tags
 }
@@ -83,6 +96,11 @@ resource "azurerm_cosmosdb_sql_container" "cosmos_container" {
   # Para el plan gratuito, podemos configurar la indexación por defecto
   indexing_policy {
     indexing_mode = "consistent"
+
+    # Índice por defecto que Azure creó; declararlo evita que Terraform lo elimine.
+    included_path {
+      path = "/*"
+    }
   }
 }
 

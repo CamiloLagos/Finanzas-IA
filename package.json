@@ -8,8 +8,11 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "vitest run && node tests/verify_m2_financial.mjs",
-    "sync:email": "node scripts/sync-email-transactions.mjs"
+    "test": "node scripts/build-api.mjs && vitest run && node tests/verify_m2_financial.mjs",
+    "sync:email": "node scripts/sync-email-transactions.mjs",
+    "sync:debts": "node scripts/sync-debts.mjs",
+    "build:api": "node scripts/build-api.mjs",
+    "telegram:webhook": "node scripts/telegram-webhook.mjs"
   },
   "dependencies": {
     "@azure/cosmos": "^4.9.3",

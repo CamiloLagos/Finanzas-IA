@@ -1,0 +1,15 @@
+{
+  "IsEncrypted": false,
+  "Values": {
+    "FUNCTIONS_WORKER_RUNTIME": "node",
+    "COSMOS_ENDPOINT": "https://<cuenta>.documents.azure.com:443/",
+    "COSMOS_KEY": "<clave-primaria-cosmos>",
+    "HOUSEHOLD_ID": "hogar-lagos",
+    "ALLOWED_ROLE": "familia",
+    "APP_TIMEZONE": "America/Bogota",
+    "TELEGRAM_BOT_TOKEN": "<token-de-BotFather>",
+    "TELEGRAM_WEBHOOK_SECRET": "<cadena-aleatoria-larga>",
+    "TELEGRAM_ALLOWED_CHAT_IDS": "<id-chat-1>,<id-chat-2>",
+    "GEMINI_API_KEY": "<opcional>"
+  }
+}

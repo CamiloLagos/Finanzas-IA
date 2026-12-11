@@ -12,6 +12,7 @@ import {
   adjustTransactionAccountingDate,
   calculateRemainingInstallments,
   getLocalDateISO,
+  isDescriptionSimilar,
   normalizeText,
   parseColombianAmount
 } from './financialMath.js';
@@ -41,6 +42,52 @@ const PAYMENT_TYPES = new Set(['card_payment', 'loan_payment', 'friend_payback',
 export function isSameName(a, b) {
   const na = normalizeText(a || '');
   return na !== '' && na === normalizeText(b || '');
+}
+
+/**
+ * Normaliza un valor de últimos 4 dígitos; solo devuelve 4 dígitos exactos o ''.
+ */
+export function normalizeLast4(value) {
+  const digits = String(value || '').replace(/\D/g, '');
+  return digits.length === 4 ? digits : '';
+}
+
+/**
+ * Extrae los últimos 4 dígitos desde cadenas como "*9351", "9351",
+ * "T.Cred *9351" o "Bancolombia •••• 9351". Retorna la última coincidencia o ''.
+ */
+export function extractLast4FromTarget(target) {
+  const str = String(target || '');
+  const regex = /(?:^|[\s*•\-xX#])(\d{4})(?=$|\s|[,.;)])/g;
+  let match;
+  let last = '';
+  while ((match = regex.exec(str)) !== null) {
+    last = match[1];
+  }
+  return last;
+}
+
+/**
+ * Busca una tarjeta por nombre exacto normalizado o por coincidencia única de últimos 4 dígitos.
+ * Si más de una tarjeta comparte el mismo last4, retorna -1 por ambigüedad.
+ */
+export function findCardIndex(cards = [], targetName) {
+  if (!targetName || !Array.isArray(cards) || cards.length === 0) return -1;
+
+  const byName = cards.findIndex(c => c && isSameName(c.name, targetName));
+  if (byName !== -1) return byName;
+
+  const last4 = extractLast4FromTarget(targetName);
+  if (!last4) return -1;
+
+  const matches = [];
+  cards.forEach((c, idx) => {
+    if (c && normalizeLast4(c.last4) === last4) {
+      matches.push(idx);
+    }
+  });
+
+  return matches.length === 1 ? matches[0] : -1;
 }
 
 function roundMoney(value) {
@@ -124,26 +171,34 @@ export function applyTransaction(state, rawTx, options = {}) {
   }
 
   let { balance, cards, vehicleLoans, friends } = current;
+  let resolvedTargetName = targetName;
   let finalDate = originalDate;
   const extra = {};
+
+  const matchedCardIndex = (tx.type === 'expense' || tx.type === 'card_payment') && targetName
+    ? findCardIndex(cards, targetName)
+    : -1;
+  if (matchedCardIndex !== -1) {
+    resolvedTargetName = cards[matchedCardIndex].name;
+  }
 
   if (tx.type === 'expense') {
     finalDate = adjustTransactionAccountingDate(
       originalDate,
-      targetName ? 'card' : 'cash',
-      targetName,
+      resolvedTargetName ? 'card' : 'cash',
+      resolvedTargetName,
       cards
     );
   }
 
   switch (tx.type) {
     case 'expense': {
-      if (!targetName) {
+      if (!resolvedTargetName) {
         balance -= amount;
         break;
       }
 
-      const cardIndex = cards.findIndex(c => isSameName(c.name, targetName));
+      const cardIndex = matchedCardIndex;
       if (cardIndex === -1 && !createMissingTarget) {
         return { ok: false, reason: 'unknown_target', state: current };
       }
@@ -173,7 +228,7 @@ export function applyTransaction(state, rawTx, options = {}) {
         cards = [
           ...cards,
           {
-            name: targetName,
+            name: resolvedTargetName,
             ...DEFAULT_NEW_CARD,
             balance: debtToAdd,
             deferredPurchases: deferredEntry ? [deferredEntry] : []
@@ -203,7 +258,9 @@ export function applyTransaction(state, rawTx, options = {}) {
         : tx.type === 'loan_payment' ? 'vehicleLoans'
         : 'friends';
       const list = listKey === 'cards' ? cards : listKey === 'vehicleLoans' ? vehicleLoans : friends;
-      const index = list.findIndex(item => isSameName(item.name, targetName));
+      const index = listKey === 'cards'
+        ? matchedCardIndex
+        : list.findIndex(item => isSameName(item.name, resolvedTargetName));
 
       if (index === -1 && !createMissingTarget) {
         return { ok: false, reason: 'unknown_target', state: current };
@@ -256,7 +313,7 @@ export function applyTransaction(state, rawTx, options = {}) {
     description: tx.description || defaultDescription,
     originalDate,
     date: finalDate,
-    targetName,
+    targetName: resolvedTargetName,
     installments,
     interestRate
   };
@@ -399,4 +456,143 @@ export function mergeRemoteTransactions(localState, remoteTransactions = [], opt
     }
   }
   return { state, mergedCount };
+}
+
+function mergeDeferredPurchaseList(existingList = [], incomingList = [], generateId = defaultIdGenerator) {
+  const next = existingList.map(item => ({ ...item }));
+
+  for (const dp of incomingList || []) {
+    const dpAmount = parseColombianAmount(dp?.amount);
+    const dpInstallments = parseInt(dp?.installments, 10) || 1;
+    if (Number.isNaN(dpAmount) || dpAmount <= 0 || dpInstallments < 2) continue;
+
+    const rawRemaining = dp.remainingInstallments !== undefined && dp.remainingInstallments !== null
+      ? parseInt(dp.remainingInstallments, 10)
+      : dpInstallments;
+    const safeRemaining = Number.isInteger(rawRemaining)
+      ? Math.max(0, Math.min(rawRemaining, dpInstallments))
+      : dpInstallments;
+    if (safeRemaining <= 0) continue;
+
+    const matchIdx = next.findIndex(existing => {
+      const exAmount = Number(existing.amount) || 0;
+      const exInstallments = parseInt(existing.installments, 10) || 1;
+      return isDescriptionSimilar(existing.description, dp.description) &&
+        Math.abs(exAmount - dpAmount) <= 5 &&
+        exInstallments === dpInstallments;
+    });
+
+    if (matchIdx !== -1) {
+      next[matchIdx] = {
+        ...next[matchIdx],
+        remainingInstallments: safeRemaining,
+        interestRate: dp.interestRate !== undefined ? (parseFloat(dp.interestRate) || 0) : (next[matchIdx].interestRate || 0),
+        date: dp.date || next[matchIdx].date
+      };
+    } else {
+      next.push({
+        id: dp.id || generateId(),
+        description: dp.description || 'Compra diferida',
+        amount: dpAmount,
+        installments: dpInstallments,
+        remainingInstallments: safeRemaining,
+        interestRate: parseFloat(dp.interestRate) || 0,
+        date: dp.date || getLocalDateISO()
+      });
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Crea o actualiza una tarjeta de crédito en la lista, emparejando por nombre o por last4,
+ * y fusionando sus compras diferidas sin duplicarlas.
+ */
+export function upsertCardInList(cards = [], incomingCard = {}, options = {}) {
+  const generateId = options.generateId || defaultIdGenerator;
+  const name = String(incomingCard.name || '').trim();
+  const cleanLast4 = normalizeLast4(incomingCard.last4);
+  if (!name && !cleanLast4) {
+    throw new Error('La tarjeta debe tener nombre o últimos 4 dígitos.');
+  }
+
+  let matchIdx = name ? findCardIndex(cards, name) : -1;
+  if (matchIdx === -1 && cleanLast4) {
+    matchIdx = findCardIndex(cards, cleanLast4);
+  }
+
+  const incomingLimit = Number(incomingCard.limit);
+  const incomingBalance = Number(incomingCard.balance);
+  const incomingCutoff = parseInt(incomingCard.cutoffDay, 10);
+  const incomingPayment = parseInt(incomingCard.paymentDay, 10);
+
+  if (matchIdx !== -1) {
+    const existing = cards[matchIdx];
+    const mergedDeferred = mergeDeferredPurchaseList(
+      existing.deferredPurchases || [],
+      incomingCard.deferredPurchases || [],
+      generateId
+    );
+    const updatedCard = {
+      ...existing,
+      last4: cleanLast4 || normalizeLast4(existing.last4) || '',
+      limit: Number.isFinite(incomingLimit) && incomingLimit > 0 ? incomingLimit : existing.limit,
+      balance: Number.isFinite(incomingBalance) && incomingBalance >= 0 ? roundMoney(incomingBalance) : existing.balance,
+      cutoffDay: Number.isInteger(incomingCutoff) && incomingCutoff >= 1 && incomingCutoff <= 31 ? incomingCutoff : existing.cutoffDay,
+      paymentDay: Number.isInteger(incomingPayment) && incomingPayment >= 1 && incomingPayment <= 31 ? incomingPayment : existing.paymentDay,
+      deferredPurchases: mergedDeferred
+    };
+    const nextCards = cards.map((c, idx) => (idx === matchIdx ? updatedCard : c));
+    return { cards: nextCards, action: 'updated', card: updatedCard };
+  }
+
+  const createdCard = {
+    name: name || `Tarjeta *${cleanLast4}`,
+    last4: cleanLast4,
+    limit: Number.isFinite(incomingLimit) && incomingLimit > 0 ? incomingLimit : DEFAULT_NEW_CARD.limit,
+    balance: Number.isFinite(incomingBalance) && incomingBalance >= 0 ? roundMoney(incomingBalance) : 0,
+    cutoffDay: Number.isInteger(incomingCutoff) && incomingCutoff >= 1 && incomingCutoff <= 31 ? incomingCutoff : DEFAULT_NEW_CARD.cutoffDay,
+    paymentDay: Number.isInteger(incomingPayment) && incomingPayment >= 1 && incomingPayment <= 31 ? incomingPayment : DEFAULT_NEW_CARD.paymentDay,
+    deferredPurchases: mergeDeferredPurchaseList([], incomingCard.deferredPurchases || [], generateId)
+  };
+  return { cards: [...cards, createdCard], action: 'created', card: createdCard };
+}
+
+/**
+ * Crea o actualiza un crédito de vehículo/bancario en la lista emparejando por nombre.
+ */
+export function upsertVehicleLoanInList(vehicleLoans = [], incomingLoan = {}) {
+  const name = String(incomingLoan.name || '').trim();
+  if (!name) {
+    throw new Error('El crédito debe tener un nombre.');
+  }
+
+  const matchIdx = vehicleLoans.findIndex(v => isSameName(v?.name, name));
+  const totalAmount = Number(incomingLoan.totalAmount);
+  const balance = Number(incomingLoan.balance);
+  const monthlyPayment = Number(incomingLoan.monthlyPayment);
+  const interestRate = Number(incomingLoan.interestRate);
+
+  if (matchIdx !== -1) {
+    const existing = vehicleLoans[matchIdx];
+    const updatedLoan = {
+      ...existing,
+      totalAmount: Number.isFinite(totalAmount) && totalAmount >= 0 ? roundMoney(totalAmount) : existing.totalAmount,
+      balance: Number.isFinite(balance) && balance >= 0 ? roundMoney(balance) : existing.balance,
+      monthlyPayment: Number.isFinite(monthlyPayment) && monthlyPayment >= 0 ? roundMoney(monthlyPayment) : existing.monthlyPayment,
+      interestRate: Number.isFinite(interestRate) && interestRate >= 0 ? interestRate : (existing.interestRate || 0)
+    };
+    const nextLoans = vehicleLoans.map((v, idx) => (idx === matchIdx ? updatedLoan : v));
+    return { vehicleLoans: nextLoans, action: 'updated', loan: updatedLoan };
+  }
+
+  const createdLoan = {
+    name,
+    totalAmount: Number.isFinite(totalAmount) && totalAmount >= 0 ? roundMoney(totalAmount) : 0,
+    balance: Number.isFinite(balance) && balance >= 0 ? roundMoney(balance) : 0,
+    monthlyPayment: Number.isFinite(monthlyPayment) && monthlyPayment >= 0 ? roundMoney(monthlyPayment) : 0,
+    interestRate: Number.isFinite(interestRate) && interestRate >= 0 ? interestRate : 0
+  };
+  return { vehicleLoans: [...vehicleLoans, createdLoan], action: 'created', loan: createdLoan };
 }

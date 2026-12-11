@@ -3,7 +3,11 @@ import {
   applyTransaction,
   revertTransaction,
   mergeRemoteTransactions,
-  isSameName
+  isSameName,
+  findCardIndex,
+  extractLast4FromTarget,
+  upsertCardInList,
+  upsertVehicleLoanInList
 } from '../src/utils/transactionEngine.js';
 
 const REF = new Date(2026, 11, 11, 21, 30); // 11 dic 2026, 21:30 hora local
@@ -155,5 +159,113 @@ describe('mergeRemoteTransactions (conflicto 412)', () => {
     const { mergedCount, state } = mergeRemoteTransactions(added.state, added.state.transactions, opts);
     expect(mergedCount).toBe(0);
     expect(state.balance).toBe(added.state.balance);
+  });
+});
+
+describe('emparejamiento por últimos 4 dígitos (last4)', () => {
+  it('resuelve T.Cred *9351, *9351 y 9351 al nombre canónico y respeta cutoffDay de la tarjeta', () => {
+    const stateWithLast4 = baseState({
+      cards: [{ name: 'Visa Bancolombia', last4: '9351', limit: 4000000, balance: 200000, cutoffDay: 15, paymentDay: 5, deferredPurchases: [] }]
+    });
+
+    expect(extractLast4FromTarget('T.Cred *9351')).toBe('9351');
+    expect(findCardIndex(stateWithLast4.cards, '*9351')).toBe(0);
+    expect(findCardIndex(stateWithLast4.cards, '9351')).toBe(0);
+
+    const r = applyTransaction(
+      stateWithLast4,
+      { type: 'expense', amount: 201800, targetName: 'T.Cred *9351', date: '2026-12-18' },
+      { ...opts, createMissingTarget: false }
+    );
+    expect(r.ok).toBe(true);
+    expect(r.transaction.targetName).toBe('Visa Bancolombia');
+    // 18 > cutoffDay 15 -> pasa a fecha de pago del mes siguiente (2027-01-05)
+    expect(r.transaction.date).toBe('2027-01-05');
+    expect(r.state.cards[0].balance).toBe(401800);
+  });
+
+  it('rechaza si dos tarjetas comparten el mismo last4 por ambigüedad', () => {
+    const ambiguous = baseState({
+      cards: [
+        { name: 'Tarjeta A', last4: '9351', limit: 1000000, balance: 0, cutoffDay: 15, paymentDay: 5, deferredPurchases: [] },
+        { name: 'Tarjeta B', last4: '9351', limit: 1000000, balance: 0, cutoffDay: 20, paymentDay: 10, deferredPurchases: [] }
+      ]
+    });
+    expect(findCardIndex(ambiguous.cards, '*9351')).toBe(-1);
+    const r = applyTransaction(
+      ambiguous,
+      { type: 'expense', amount: 50000, targetName: '*9351', date: '2026-12-10' },
+      { ...opts, createMissingTarget: false }
+    );
+    expect(r).toMatchObject({ ok: false, reason: 'unknown_target' });
+  });
+});
+
+describe('upsertCardInList y upsertVehicleLoanInList', () => {
+  it('crea tarjeta nueva con last4 y diferidos, y luego actualiza por last4 sin duplicar diferidos', () => {
+    const initial = [
+      { name: 'Visa LifeMiles', last4: '9351', limit: 4000000, balance: 100000, cutoffDay: 30, paymentDay: 15, deferredPurchases: [] }
+    ];
+
+    const created = upsertCardInList(initial, {
+      name: 'Banco Falabella',
+      last4: '4422',
+      limit: 5000000,
+      balance: 1200000,
+      cutoffDay: 15,
+      paymentDay: 5,
+      deferredPurchases: [
+        { description: 'Mercado Libre TV', amount: 1200000, installments: 12, remainingInstallments: 10, interestRate: 28, date: '2026-10-15' }
+      ]
+    }, { generateId: genId });
+
+    expect(created.action).toBe('created');
+    expect(created.cards).toHaveLength(2);
+    expect(created.cards[1].deferredPurchases).toHaveLength(1);
+
+    // Segundo extracto llega con nombre ligeramente distinto pero mismo last4 y mismo diferido actualizado a 9 cuotas
+    const updated = upsertCardInList(created.cards, {
+      name: 'Falabella CMR',
+      last4: '4422',
+      limit: 5000000,
+      balance: 1100000,
+      cutoffDay: 15,
+      paymentDay: 5,
+      deferredPurchases: [
+        { description: 'Mercado Libre TV', amount: 1200000, installments: 12, remainingInstallments: 9, interestRate: 28, date: '2026-10-15' },
+        { description: 'Zara Colombia', amount: 300000, installments: 3, remainingInstallments: 3, interestRate: 0, date: '2026-12-01' }
+      ]
+    }, { generateId: genId });
+
+    expect(updated.action).toBe('updated');
+    expect(updated.cards).toHaveLength(2);
+    expect(updated.card.name).toBe('Banco Falabella');
+    expect(updated.card.balance).toBe(1100000);
+    expect(updated.card.deferredPurchases).toHaveLength(2);
+    expect(updated.card.deferredPurchases[0].remainingInstallments).toBe(9);
+  });
+
+  it('crea y actualiza créditos de vehículo sin duplicar por nombre', () => {
+    const c1 = upsertVehicleLoanInList([], {
+      name: 'Crédito Vehículo Banco de Occidente',
+      totalAmount: 45000000,
+      balance: 32000000,
+      monthlyPayment: 1150000,
+      interestRate: 14.5
+    });
+    expect(c1.action).toBe('created');
+    expect(c1.vehicleLoans).toHaveLength(1);
+
+    const c2 = upsertVehicleLoanInList(c1.vehicleLoans, {
+      name: 'credito vehiculo banco de occidente',
+      totalAmount: 45000000,
+      balance: 31100000,
+      monthlyPayment: 1150000,
+      interestRate: 14.2
+    });
+    expect(c2.action).toBe('updated');
+    expect(c2.vehicleLoans).toHaveLength(1);
+    expect(c2.loan.balance).toBe(31100000);
+    expect(c2.loan.interestRate).toBe(14.2);
   });
 });

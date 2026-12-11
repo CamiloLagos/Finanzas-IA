@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { getLocalDateISO, isDuplicateTransaction, parseColombianAmount, parseLocalDate } from '../../src/utils/financialMath.js';
-import { applyTransaction } from '../../src/utils/transactionEngine.js';
+import { applyTransaction, findCardIndex } from '../../src/utils/transactionEngine.js';
 
 export const ALLOWED_TYPES = new Set(['expense', 'income', 'card_payment', 'loan_payment']);
 export const MAX_INSTALLMENTS = 72;
@@ -120,6 +120,13 @@ export function applyBatch(state, candidates, options = {}) {
       continue;
     }
     const tx = { ...validation.tx, date: validation.tx.date || getLocalDateISO(referenceDate) };
+
+    if ((tx.type === 'expense' || tx.type === 'card_payment') && tx.targetName) {
+      const matchedIdx = findCardIndex(current.cards, tx.targetName);
+      if (matchedIdx !== -1) {
+        tx.targetName = current.cards[matchedIdx].name;
+      }
+    }
 
     if (seenEmailIds.has(tx.sourceEmailId)) {
       skipped.push(summarizeSkip(tx, 'skipped_email_id'));

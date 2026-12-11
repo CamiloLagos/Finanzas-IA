@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { CreditCard as CardIcon, Car, Users, Plus, Trash2, CheckCircle2, DollarSign, Calendar } from 'lucide-react';
+import { CreditCard as CardIcon, Car, Users, Plus, Trash2, CheckCircle2, DollarSign, Calendar, Sparkles, Upload, RefreshCw } from 'lucide-react';
 import { calculateInstallmentPayment } from '../utils/financialMath';
+import { parseDebtStatementWithGemini } from '../services/aiParser';
+import { findCardIndex, isSameName } from '../utils/transactionEngine';
 
 export default function DebtsManager({
   cards,
@@ -10,13 +12,18 @@ export default function DebtsManager({
   onAddCard,
   onRemoveCard,
   onPayCard,
+  onUpdateCardLast4,
   onAddVehicleLoan,
   onRemoveVehicleLoan,
   onPayVehicleLoan,
   onAddFriendDebt,
   onRemoveFriendDebt,
   onPayFriendDebt,
-  onProcessMonthlyBilling // NUEVO: Callback de liquidación
+  onProcessMonthlyBilling, // NUEVO: Callback de liquidación
+  geminiApiKey,
+  financialState,
+  onUpsertCard,
+  onUpsertVehicleLoan
 }) {
   const [activeTab, setActiveTab] = useState('cards'); // 'cards', 'vehicle', 'friends'
 
@@ -26,6 +33,23 @@ export default function DebtsManager({
   const [cardBalance, setCardBalance] = useState('');
   const [cardCutoff, setCardCutoff] = useState('');
   const [cardPayment, setCardPayment] = useState('');
+  const [cardLast4, setCardLast4] = useState('');
+
+  // Quick inline edit for card last4
+  const [editingLast4Card, setEditingLast4Card] = useState(null);
+  const [editingLast4Value, setEditingLast4Value] = useState('');
+
+  // Statement AI importer state ('manual' | 'ai_statement')
+  const [entryMode, setEntryMode] = useState('manual');
+  const [stmtFile, setStmtFile] = useState(null);
+  const [stmtBase64, setStmtBase64] = useState('');
+  const [stmtText, setStmtText] = useState('');
+  const [stmtIsText, setStmtIsText] = useState(false);
+  const [stmtMime, setStmtMime] = useState('');
+  const [stmtScanning, setStmtScanning] = useState(false);
+  const [stmtError, setStmtError] = useState('');
+  const [stmtPreview, setStmtPreview] = useState(null);
+  const [stmtSuccess, setStmtSuccess] = useState('');
 
   // Vehicle Form State
   const [vehName, setVehName] = useState('');
@@ -50,14 +74,16 @@ export default function DebtsManager({
   const handleCardSubmit = (e) => {
     e.preventDefault();
     if (!cardName || !cardLimit) return;
+    const cleanLast4 = cardLast4.replace(/\D/g, '').slice(-4);
     onAddCard({
       name: cardName,
       limit: parseFloat(cardLimit),
       balance: parseFloat(cardBalance || 0),
       cutoffDay: parseInt(cardCutoff || 1),
-      paymentDay: parseInt(cardPayment || 10)
+      paymentDay: parseInt(cardPayment || 10),
+      last4: cleanLast4.length === 4 ? cleanLast4 : ''
     });
-    setCardName(''); setCardLimit(''); setCardBalance(''); setCardCutoff(''); setCardPayment('');
+    setCardName(''); setCardLimit(''); setCardBalance(''); setCardCutoff(''); setCardPayment(''); setCardLast4('');
   };
 
   const handleVehicleSubmit = (e) => {
@@ -104,6 +130,131 @@ export default function DebtsManager({
   const openPaymentModal = (type, name) => {
     setPayTargetName({ type, name });
     setPaymentAmount('');
+  };
+
+  const handleStatementFileChange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setStmtFile(file);
+    setStmtError('');
+    setStmtSuccess('');
+    setStmtPreview(null);
+
+    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      const checkReader = new FileReader();
+      checkReader.onload = (checkEvent) => {
+        const data = new Uint8Array(checkEvent.target.result);
+        let pdfHeader = '';
+        for (let i = 0; i < Math.min(data.length, 8192); i++) {
+          pdfHeader += String.fromCharCode(data[i]);
+        }
+        if (/\/Encrypt\s*\d+\s+\d+\s+R/.test(pdfHeader) || pdfHeader.includes('/Encrypt')) {
+          setStmtError('⚠️ El archivo PDF está protegido con contraseña (encriptado). Remueve la contraseña antes de cargarlo o sube una captura de pantalla/imagen del extracto.');
+        }
+      };
+      checkReader.readAsArrayBuffer(file);
+    }
+
+    const isText = file.name.toLowerCase().endsWith('.csv') || file.name.toLowerCase().endsWith('.txt');
+    setStmtIsText(isText);
+
+    let typeOfFile = file.type;
+    if (!typeOfFile) {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.pdf')) typeOfFile = 'application/pdf';
+      else if (lower.endsWith('.png')) typeOfFile = 'image/png';
+      else if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) typeOfFile = 'image/jpeg';
+      else if (lower.endsWith('.webp')) typeOfFile = 'image/webp';
+      else if (lower.endsWith('.csv')) typeOfFile = 'text/csv';
+      else if (lower.endsWith('.txt')) typeOfFile = 'text/plain';
+    }
+    setStmtMime(typeOfFile);
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      if (isText) {
+        setStmtText(event.target.result);
+      } else {
+        const dataUrl = event.target.result;
+        setStmtBase64((dataUrl || '').split(',')[1] || '');
+      }
+    };
+    if (isText) reader.readAsText(file);
+    else reader.readAsDataURL(file);
+  };
+
+  const handleAnalyzeStatement = async () => {
+    if (!stmtFile || stmtScanning) return;
+    if (stmtError && stmtError.includes('protegido')) return;
+    if (!geminiApiKey) {
+      setStmtError('⚠️ Configura tu clave de Gemini API en Ajustes para analizar extractos con IA.');
+      return;
+    }
+
+    setStmtScanning(true);
+    setStmtError('');
+    setStmtSuccess('');
+
+    try {
+      const payload = stmtIsText ? stmtText : stmtBase64;
+      const parsed = await parseDebtStatementWithGemini(payload, stmtMime, stmtIsText, geminiApiKey, financialState);
+      if (parsed.kind === 'credit_card' && parsed.card) {
+        setStmtPreview({
+          kind: 'credit_card',
+          card: {
+            ...parsed.card,
+            deferredPurchases: (parsed.card.deferredPurchases || []).map((dp, idx) => ({
+              ...dp,
+              _tempId: idx,
+              checked: true
+            }))
+          }
+        });
+      } else if (parsed.kind === 'vehicle_loan' && parsed.vehicleLoan) {
+        setStmtPreview({
+          kind: 'vehicle_loan',
+          vehicleLoan: parsed.vehicleLoan
+        });
+      } else {
+        setStmtError('No se pudo extraer información de tarjeta o crédito del documento.');
+      }
+    } catch (err) {
+      setStmtError(err.message || 'Error al analizar el extracto. Intenta con otra imagen o PDF.');
+    } finally {
+      setStmtScanning(false);
+    }
+  };
+
+  const handleSaveStatementPreview = () => {
+    if (!stmtPreview) return;
+
+    if (stmtPreview.kind === 'credit_card' && onUpsertCard) {
+      const cardData = stmtPreview.card;
+      const selectedDeferred = (cardData.deferredPurchases || [])
+        .filter(dp => dp.checked)
+        .map(dp => ({
+          description: dp.description,
+          amount: dp.amount,
+          installments: dp.installments,
+          remainingInstallments: dp.remainingInstallments,
+          interestRate: dp.interestRate,
+          date: dp.date
+        }));
+
+      onUpsertCard({
+        ...cardData,
+        deferredPurchases: selectedDeferred
+      });
+      setStmtSuccess(`✅ Tarjeta "${cardData.name}" guardada correctamente en FinAI.`);
+    } else if (stmtPreview.kind === 'vehicle_loan' && onUpsertVehicleLoan) {
+      const loanData = stmtPreview.vehicleLoan;
+      onUpsertVehicleLoan(loanData);
+      setStmtSuccess(`✅ Crédito "${loanData.name}" guardado correctamente en FinAI.`);
+    }
+
+    setStmtFile(null);
+    setStmtPreview(null);
   };
 
   return (
@@ -173,7 +324,7 @@ export default function DebtsManager({
                               />
                             </div>
                             <div className="credit-card-chip"></div>
-                            <div className="credit-card-number">•••• •••• •••• {index + 1}789</div>
+                            <div className="credit-card-number">•••• •••• •••• {card.last4 || '••••'}</div>
                             <div className="credit-card-limit-info">
                               <span>Corte: Día {card.cutoffDay} | Pago: Día {card.paymentDay}</span>
                             </div>
@@ -193,6 +344,66 @@ export default function DebtsManager({
                               <span style={{ color: 'var(--text-muted)' }}>Límite Total:</span>
                               <span style={{ fontWeight: '700' }}>{formatMoney(card.limit)}</span>
                             </div>
+                            {onUpdateCardLast4 && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px', fontSize: '12px', flexWrap: 'wrap' }}>
+                                {editingLast4Card === card.name ? (
+                                  <>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      maxLength={4}
+                                      placeholder="Ej: 9351"
+                                      className="form-control"
+                                      style={{ width: '92px', padding: '4px 8px', fontSize: '12px' }}
+                                      value={editingLast4Value}
+                                      onChange={e => setEditingLast4Value(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary"
+                                      style={{ padding: '4px 10px', fontSize: '11px' }}
+                                      onClick={() => {
+                                        onUpdateCardLast4(card.name, editingLast4Value);
+                                        setEditingLast4Card(null);
+                                        setEditingLast4Value('');
+                                      }}
+                                    >
+                                      Guardar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn"
+                                      style={{ padding: '4px 8px', fontSize: '11px' }}
+                                      onClick={() => {
+                                        setEditingLast4Card(null);
+                                        setEditingLast4Value('');
+                                      }}
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingLast4Card(card.name);
+                                      setEditingLast4Value(card.last4 || '');
+                                    }}
+                                    style={{
+                                      background: 'transparent',
+                                      border: 'none',
+                                      padding: 0,
+                                      color: 'var(--color-teal)',
+                                      cursor: 'pointer',
+                                      fontSize: '12px',
+                                      textDecoration: 'underline'
+                                    }}
+                                  >
+                                    {card.last4 ? `Últimos 4: *${card.last4} (Cambiar)` : '+ Vincular últimos 4 dígitos (correos)'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
                             <div className="progress-bar-container">
                               <div 
                                 className="progress-bar-fill" 
@@ -423,10 +634,322 @@ export default function DebtsManager({
             </div>
           ) : (
             <div className="glass-card">
-              <h3 style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Plus size={18} color="var(--color-teal)" />
-                Agregar Nuevo Registro
-              </h3>
+              {(activeTab === 'cards' || activeTab === 'vehicle') && (
+                <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
+                  <button
+                    type="button"
+                    className={`btn ${entryMode === 'manual' ? 'btn-primary' : ''}`}
+                    style={{ flex: 1, padding: '8px', fontSize: '13px' }}
+                    onClick={() => { setEntryMode('manual'); setStmtError(''); setStmtSuccess(''); }}
+                  >
+                    Registro Manual
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${entryMode === 'ai_statement' ? 'btn-primary' : ''}`}
+                    style={{ flex: 1, padding: '8px', fontSize: '13px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                    onClick={() => { setEntryMode('ai_statement'); setStmtSuccess(''); }}
+                  >
+                    <Sparkles size={14} /> Extracto con IA
+                  </button>
+                </div>
+              )}
+
+              {(activeTab === 'cards' || activeTab === 'vehicle') && entryMode === 'ai_statement' ? (
+                <div>
+                  <h3 style={{ marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Sparkles size={18} color="var(--color-teal)" />
+                    Importar Tarjeta o Crédito desde Extracto
+                  </h3>
+
+                  <div className="form-group" style={{
+                    textAlign: 'center',
+                    border: '2px dashed rgba(0, 242, 254, 0.2)',
+                    padding: '26px 18px',
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    background: 'rgba(255,255,255,0.01)',
+                    position: 'relative'
+                  }}>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.csv,.txt"
+                      onChange={handleStatementFileChange}
+                      style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }}
+                    />
+                    <Upload size={32} color="var(--color-teal)" style={{ margin: '0 auto 10px', opacity: 0.8 }} />
+                    {stmtFile ? (
+                      <div>
+                        <strong style={{ fontSize: '13px', color: 'var(--text-main)' }}>{stmtFile.name}</strong>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                          {(stmtFile.size / 1024).toFixed(1)} KB
+                        </div>
+                      </div>
+                    ) : (
+                      <div>
+                        <strong style={{ fontSize: '13px', display: 'block', marginBottom: '4px', color: 'var(--text-main)' }}>
+                          Sube tu extracto o pantallazo
+                        </strong>
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          Soporta PDF (sin clave), JPG/PNG, CSV o TXT
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  {stmtFile && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ width: '100%', marginTop: '10px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}
+                      onClick={handleAnalyzeStatement}
+                      disabled={stmtScanning || (stmtError && stmtError.includes('protegido'))}
+                    >
+                      {stmtScanning ? (
+                        <>
+                          <RefreshCw size={15} className="spin" /> Analizando extracto...
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={15} /> Analizar Extracto con Aura IA
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  {stmtError && (
+                    <div style={{ marginTop: '12px', padding: '10px 12px', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', borderRadius: '8px', fontSize: '12px', color: 'var(--color-red)' }}>
+                      {stmtError}
+                    </div>
+                  )}
+
+                  {stmtSuccess && (
+                    <div style={{ marginTop: '12px', padding: '10px 12px', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: '8px', fontSize: '12px', color: 'var(--color-green)' }}>
+                      {stmtSuccess}
+                    </div>
+                  )}
+
+                  {stmtPreview && stmtPreview.kind === 'credit_card' && (() => {
+                    const c = stmtPreview.card;
+                    const existsByNameOrLast4 = findCardIndex(cards, c.name) !== -1 || (c.last4 ? findCardIndex(cards, c.last4) !== -1 : false);
+                    return (
+                      <div style={{ marginTop: '18px', borderTop: '1px solid var(--card-border)', paddingTop: '14px' }}>
+                        <div className="flex-between" style={{ marginBottom: '12px' }}>
+                          <strong style={{ fontSize: '13.5px', color: 'var(--color-teal)' }}>Vista previa: Tarjeta de Crédito</strong>
+                          <span style={{
+                            fontSize: '11px',
+                            padding: '2px 8px',
+                            borderRadius: '6px',
+                            background: existsByNameOrLast4 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                            color: existsByNameOrLast4 ? '#f59e0b' : 'var(--color-green)',
+                            fontWeight: '600'
+                          }}>
+                            {existsByNameOrLast4 ? 'Actualizará existente' : 'Creará nueva tarjeta'}
+                          </span>
+                        </div>
+
+                        <div className="form-group">
+                          <label>Nombre de la Tarjeta</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            value={c.name}
+                            onChange={e => setStmtPreview(prev => ({ ...prev, card: { ...prev.card, name: e.target.value } }))}
+                          />
+                        </div>
+                        <div className="form-row">
+                          <div className="form-group">
+                            <label>Últimos 4 dígitos</label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={4}
+                              className="form-control"
+                              value={c.last4}
+                              onChange={e => setStmtPreview(prev => ({
+                                ...prev,
+                                card: { ...prev.card, last4: e.target.value.replace(/\D/g, '').slice(0, 4) }
+                              }))}
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label>Cupo Total (COP)</label>
+                            <input
+                              type="number"
+                              className="form-control"
+                              value={c.limit}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, card: { ...prev.card, limit: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-row">
+                          <div className="form-group">
+                            <label>Deuda / Saldo Actual (COP)</label>
+                            <input
+                              type="number"
+                              className="form-control"
+                              value={c.balance}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, card: { ...prev.card, balance: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label>Día Corte / Día Pago</label>
+                            <div style={{ display: 'flex', gap: '6px' }}>
+                              <input
+                                type="number"
+                                min="1" max="31"
+                                className="form-control"
+                                value={c.cutoffDay}
+                                onChange={e => setStmtPreview(prev => ({ ...prev, card: { ...prev.card, cutoffDay: parseInt(e.target.value, 10) || 15 } }))}
+                              />
+                              <input
+                                type="number"
+                                min="1" max="31"
+                                className="form-control"
+                                value={c.paymentDay}
+                                onChange={e => setStmtPreview(prev => ({ ...prev, card: { ...prev.card, paymentDay: parseInt(e.target.value, 10) || 5 } }))}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {(c.deferredPurchases || []).length > 0 && (
+                          <div style={{ marginTop: '10px', marginBottom: '12px' }}>
+                            <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                              Diferidos detectados ({c.deferredPurchases.filter(d => d.checked).length}/{c.deferredPurchases.length}):
+                            </div>
+                            <div style={{ display: 'grid', gap: '6px', maxHeight: '180px', overflowY: 'auto' }}>
+                              {c.deferredPurchases.map((dp, idx) => (
+                                <label key={dp._tempId ?? idx} style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', padding: '8px', background: 'rgba(255,255,255,0.03)', borderRadius: '6px', fontSize: '11.5px', cursor: 'pointer' }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={dp.checked}
+                                    onChange={e => setStmtPreview(prev => ({
+                                      ...prev,
+                                      card: {
+                                        ...prev.card,
+                                        deferredPurchases: prev.card.deferredPurchases.map((item, i) =>
+                                          i === idx ? { ...item, checked: e.target.checked } : item
+                                        )
+                                      }
+                                    }))}
+                                    style={{ marginTop: '2px' }}
+                                  />
+                                  <div style={{ flex: 1 }}>
+                                    <div className="flex-between">
+                                      <strong>{dp.description}</strong>
+                                      <span>{formatMoney(dp.amount)}</span>
+                                    </div>
+                                    <div style={{ color: 'var(--text-muted)', fontSize: '10.5px' }}>
+                                      Restan {dp.remainingInstallments} de {dp.installments} cuotas | Int: {dp.interestRate}%
+                                    </div>
+                                  </div>
+                                </label>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ width: '100%', background: 'var(--grad-green)' }}
+                          onClick={handleSaveStatementPreview}
+                        >
+                          Guardar en FinAI
+                        </button>
+                      </div>
+                    );
+                  })()}
+
+                  {stmtPreview && stmtPreview.kind === 'vehicle_loan' && (() => {
+                    const loan = stmtPreview.vehicleLoan;
+                    const existsLoan = vehicleLoans.some(v => isSameName(v.name, loan.name));
+                    return (
+                      <div style={{ marginTop: '18px', borderTop: '1px solid var(--card-border)', paddingTop: '14px' }}>
+                        <div className="flex-between" style={{ marginBottom: '12px' }}>
+                          <strong style={{ fontSize: '13.5px', color: 'var(--color-teal)' }}>Vista previa: Crédito</strong>
+                          <span style={{
+                            fontSize: '11px',
+                            padding: '2px 8px',
+                            borderRadius: '6px',
+                            background: existsLoan ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                            color: existsLoan ? '#f59e0b' : 'var(--color-green)',
+                            fontWeight: '600'
+                          }}>
+                            {existsLoan ? 'Actualizará existente' : 'Creará nuevo crédito'}
+                          </span>
+                        </div>
+
+                        <div className="form-group">
+                          <label>Nombre del Crédito</label>
+                          <input
+                            type="text"
+                            className="form-control"
+                            value={loan.name}
+                            onChange={e => setStmtPreview(prev => ({ ...prev, vehicleLoan: { ...prev.vehicleLoan, name: e.target.value } }))}
+                          />
+                        </div>
+                        <div className="form-row">
+                          <div className="form-group">
+                            <label>Monto Financiado</label>
+                            <input
+                              type="number"
+                              className="form-control"
+                              value={loan.totalAmount}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, vehicleLoan: { ...prev.vehicleLoan, totalAmount: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label>Saldo Pendiente</label>
+                            <input
+                              type="number"
+                              className="form-control"
+                              value={loan.balance}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, vehicleLoan: { ...prev.vehicleLoan, balance: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                        </div>
+                        <div className="form-row">
+                          <div className="form-group">
+                            <label>Cuota Mensual</label>
+                            <input
+                              type="number"
+                              className="form-control"
+                              value={loan.monthlyPayment}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, vehicleLoan: { ...prev.vehicleLoan, monthlyPayment: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                          <div className="form-group">
+                            <label>Tasa Anual (%)</label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              className="form-control"
+                              value={loan.interestRate}
+                              onChange={e => setStmtPreview(prev => ({ ...prev, vehicleLoan: { ...prev.vehicleLoan, interestRate: parseFloat(e.target.value) || 0 } }))}
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ width: '100%', background: 'var(--grad-green)' }}
+                          onClick={handleSaveStatementPreview}
+                        >
+                          Guardar en FinAI
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <>
+                  <h3 style={{ marginBottom: '20px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <Plus size={18} color="var(--color-teal)" />
+                    Agregar Nuevo Registro
+                  </h3>
 
               {activeTab === 'cards' && (
                 <form onSubmit={handleCardSubmit}>
@@ -439,6 +962,18 @@ export default function DebtsManager({
                       value={cardName}
                       onChange={e => setCardName(e.target.value)}
                       required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label>Últimos 4 dígitos (opcional, para vincular correos)</label>
+                    <input 
+                      type="text" 
+                      inputMode="numeric"
+                      maxLength={4}
+                      className="form-control" 
+                      placeholder="Ej: 9351" 
+                      value={cardLast4}
+                      onChange={e => setCardLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
                     />
                   </div>
                   <div className="form-group">
@@ -598,6 +1133,8 @@ export default function DebtsManager({
                     Agregar Registro
                   </button>
                 </form>
+              )}
+                </>
               )}
             </div>
           )}

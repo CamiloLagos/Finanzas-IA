@@ -5,7 +5,7 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 
 export default [
-  { ignores: ['dist'] },
+  { ignores: ['dist', 'api/node_modules', 'api/src/shared'] },
   {
     files: ['**/*.{js,jsx}'],
     languageOptions: {
@@ -37,7 +37,7 @@ export default [
   },
   {
     // Scripts de Node y pruebas
-    files: ['scripts/**/*.{js,mjs}', 'tests/**/*.{js,mjs}'],
+    files: ['scripts/**/*.{js,mjs}', 'tests/**/*.{js,mjs}', 'api/**/*.js'],
     languageOptions: {
       ecmaVersion: 'latest',
       sourceType: 'module',

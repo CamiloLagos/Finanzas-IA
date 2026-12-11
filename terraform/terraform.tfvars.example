@@ -1,0 +1,4 @@
+# Copia este archivo como terraform.tfvars (está en .gitignore) y completa los valores.
+telegram_bot_token        = "123456789:AA..."
+telegram_allowed_chat_ids = "111111111,222222222"
+gemini_api_key            = ""

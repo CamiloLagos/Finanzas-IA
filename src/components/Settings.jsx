@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Key, Download, Upload, RefreshCw, Trash2, ShieldAlert, Sparkles, Check, Database, AlertTriangle, Landmark, PiggyBank } from 'lucide-react';
-import { loadStateFromCosmos, saveStateToCosmos } from '../services/cosmosSync';
+import { Key, Download, Upload, RefreshCw, Trash2, ShieldAlert, Sparkles, Check, Database, Landmark, PiggyBank } from 'lucide-react';
 
 export default function Settings({
   geminiApiKey,
@@ -9,11 +8,10 @@ export default function Settings({
   onClearAllData,
   onImportData,
   financialState,
-  // Props para Cosmos DB
-  cosmosEndpoint,
-  cosmosKey,
-  cosmosUserId,
-  onSaveCosmosConfig,
+  // Sesión y sincronización con la nube
+  syncStatus = { status: 'loading', message: '' },
+  currentUser,
+  onRetrySync,
   // Props para Salario Fijo
   fixedSalary,
   onSaveFixedSalary,
@@ -27,12 +25,7 @@ export default function Settings({
   const [importError, setImportError] = useState('');
   const [importSuccess, setImportSuccess] = useState(false);
 
-  // Estados de Cosmos DB
-  const [endpointInput, setEndpointInput] = useState(cosmosEndpoint || '');
-  const [keyInput, setKeyInput] = useState(cosmosKey || '');
-  const [userIdInput, setUserIdInput] = useState(cosmosUserId || 'hogar-lagos');
-  const [cosmosLoading, setCosmosLoading] = useState(false);
-  const [cosmosMsg, setCosmosMsg] = useState({ type: '', text: '' });
+
 
   // Estados de Salario Fijo
   const [salaryInput, setSalaryInput] = useState(fixedSalary || '');
@@ -93,71 +86,10 @@ export default function Settings({
     fileReader.readAsText(file);
   };
 
-  const handleConnectCosmos = async (e) => {
-    e.preventDefault();
-    if (!endpointInput.trim() || !keyInput.trim() || !userIdInput.trim()) {
-      setCosmosMsg({ type: 'error', text: 'Por favor, llena todos los campos de Cosmos DB.' });
-      return;
-    }
-
-    setCosmosLoading(true);
-    setCosmosMsg({ type: '', text: '' });
-
-    try {
-      const result = await loadStateFromCosmos(endpointInput, keyInput, userIdInput);
-      
-      if (result.success) {
-        onImportData(result.state);
-        onSaveCosmosConfig({
-          endpoint: endpointInput.trim(),
-          key: keyInput.trim(),
-          userId: userIdInput.trim()
-        });
-        setCosmosMsg({ type: 'success', text: '✅ Conectado y datos descargados correctamente desde Azure Cosmos DB.' });
-      } else if (result.error === 'no_found') {
-        onSaveCosmosConfig({
-          endpoint: endpointInput.trim(),
-          key: keyInput.trim(),
-          userId: userIdInput.trim()
-        });
-        setCosmosMsg({ type: 'success', text: '✅ Conectado con éxito. No se encontraron datos previos; se creará un registro nuevo en tu próximo movimiento.' });
-      } else {
-        setCosmosMsg({ type: 'error', text: `❌ ${result.error}` });
-      }
-    } catch (err) {
-      setCosmosMsg({ type: 'error', text: '❌ Error de red al intentar conectar.' });
-    } finally {
-      setCosmosLoading(false);
-    }
-  };
-
-  const handlePushToCosmos = async () => {
-    if (!cosmosEndpoint || !cosmosKey) {
-      setCosmosMsg({ type: 'error', text: 'Primero debes guardar y vincular la base de datos.' });
-      return;
-    }
-
-    setCosmosLoading(true);
-    setCosmosMsg({ type: '', text: '' });
-
-    try {
-      const result = await saveStateToCosmos(cosmosEndpoint, cosmosKey, cosmosUserId, financialState);
-      if (result.success) {
-        setCosmosMsg({ type: 'success', text: '✅ Datos subidos y respaldados correctamente en Azure Cosmos DB.' });
-      } else {
-        setCosmosMsg({ type: 'error', text: `❌ ${result.error}` });
-      }
-    } catch (err) {
-      setCosmosMsg({ type: 'error', text: '❌ Error al subir los datos.' });
-    } finally {
-      setCosmosLoading(false);
-    }
-  };
-
   return (
     <div style={{ animation: 'slideIn 0.3s cubic-bezier(0.4, 0, 0.2, 1)' }} className="dashboard-grid">
       
-      {/* Columna Izquierda: Configuración de Claves y Cosmos DB */}
+      {/* Columna Izquierda: Salario, claves y cuenta en la nube */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         
         {/* NUEVO: Configuración de Salario y Presupuesto */}
@@ -330,83 +262,66 @@ export default function Settings({
           </div>
         </div>
 
-        {/* Azure Cosmos DB Sync Card */}
+        {/* Cuenta y sincronización con la nube */}
         <div className="glass-card">
           <h2 style={{ marginBottom: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Database size={22} color="var(--color-purple)" />
-            Base de Datos en la Nube (Azure Cosmos DB)
+            Cuenta y Nube
           </h2>
           <p style={{ marginBottom: '15px', fontSize: '13.5px' }}>
-            Conéctate a tu base de datos Cosmos DB gratuita en Azure. Permite sincronizar tus datos en tiempo real entre múltiples dispositivos y compartirlos con tu esposa.
+            Tus datos se guardan automáticamente en la nube del hogar y se comparten entre los dispositivos
+            de la familia. Las claves de la base de datos viven solo en el servidor, nunca en este navegador.
           </p>
 
-          <form onSubmit={handleConnectCosmos}>
-            <div className="form-group">
-              <label>Cosmos DB Endpoint URI</label>
-              <input 
-                type="text" 
-                className="form-control" 
-                placeholder="https://cosmos-finanzas-ia-...documents.azure.com:443/"
-                value={endpointInput}
-                onChange={(e) => setEndpointInput(e.target.value)}
-                required
-              />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '13px' }}>
+            <div className="flex-between">
+              <span style={{ color: 'var(--text-muted)' }}>Sesión</span>
+              <span style={{ fontWeight: '600' }}>
+                {currentUser
+                  ? `${currentUser.userDetails} (${currentUser.identityProvider === 'aad' ? 'Microsoft' : currentUser.identityProvider === 'github' ? 'GitHub' : currentUser.identityProvider})`
+                  : 'Sin sesión (modo local)'}
+              </span>
             </div>
-            <div className="form-group">
-              <label>Clave Principal (Primary Key)</label>
-              <input 
-                type="password" 
-                className="form-control" 
-                placeholder="Clave primaria de Cosmos DB..."
-                value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                required
-              />
+            <div className="flex-between">
+              <span style={{ color: 'var(--text-muted)' }}>Estado</span>
+              <span className={`sync-pill sync-${syncStatus.status}`} style={{ cursor: 'default' }}>
+                <span className="sync-dot" />
+                {syncStatus.message || '—'}
+              </span>
             </div>
-            <div className="form-group">
-              <label>ID del Hogar / Familia (Partition Key)</label>
-              <input 
-                type="text" 
-                className="form-control" 
-                placeholder="Ej: hogar-lagos"
-                value={userIdInput}
-                onChange={(e) => setUserIdInput(e.target.value)}
-                required
-              />
-            </div>
+            {syncStatus.lastSyncedAt && (
+              <div className="flex-between">
+                <span style={{ color: 'var(--text-muted)' }}>Última sincronización</span>
+                <span>{new Date(syncStatus.lastSyncedAt).toLocaleString('es-CO')}</span>
+              </div>
+            )}
+          </div>
 
-            <div style={{ display: 'flex', gap: '10px', marginTop: '15px' }}>
-              <button type="submit" className="btn btn-primary" style={{ flex: 2, background: 'var(--grad-purple)', boxShadow: '0 4px 15px rgba(127,0,255,0.2)' }} disabled={cosmosLoading}>
-                {cosmosLoading ? 'Conectando...' : 'Vincular y Descargar'}
+          <div style={{ display: 'flex', gap: '10px', marginTop: '18px', flexWrap: 'wrap' }}>
+            {syncStatus.status === 'unauthorized' || !currentUser ? (
+              <a href="/login" className="btn btn-primary" style={{ flex: 1, textAlign: 'center', textDecoration: 'none' }}>
+                Iniciar sesión
+              </a>
+            ) : (
+              <a href="/logout" className="btn" style={{ flex: 1, textAlign: 'center', textDecoration: 'none' }}>
+                Cerrar sesión
+              </a>
+            )}
+            {(syncStatus.status === 'offline' || syncStatus.status === 'error') && onRetrySync && (
+              <button
+                type="button"
+                className="btn"
+                style={{ flex: 1 }}
+                onClick={() => {
+                  if (window.confirm('Se recargarán los datos desde la nube. Los cambios hechos sin conexión en este dispositivo se reemplazarán. ¿Continuar?')) {
+                    onRetrySync();
+                  }
+                }}
+              >
+                <RefreshCw size={14} /> Reconectar
               </button>
-              {cosmosEndpoint && (
-                <button type="button" className="btn" style={{ flex: 1 }} onClick={handlePushToCosmos} disabled={cosmosLoading}>
-                  Subir Datos
-                </button>
-              )}
-            </div>
-          </form>
-
-          {cosmosMsg.text && (
-            <div style={{ 
-              marginTop: '15px', 
-              padding: '10px 12px', 
-              borderRadius: '8px', 
-              fontSize: '12.5px',
-              background: cosmosMsg.type === 'success' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-              color: cosmosMsg.type === 'success' ? 'var(--color-green)' : 'var(--color-red)',
-              border: `1px solid ${cosmosMsg.type === 'success' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)'}`
-            }}>
-              {cosmosMsg.text}
-            </div>
-          )}
-
-          {cosmosEndpoint && (
-            <div style={{ marginTop: '15px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: 'var(--color-green)', fontWeight: '600' }}>
-              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--color-green)', display: 'inline-block', boxShadow: '0 0 6px var(--color-green)' }}></span>
-              Nube Conectada | Canal: {cosmosUserId}
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
       </div>
@@ -475,17 +390,6 @@ export default function Settings({
           </div>
         </div>
 
-        {/* Advertencia sobre CORS */}
-        {endpointInput && (
-          <div className="glass-card" style={{ background: 'rgba(245, 158, 11, 0.03)', border: '1px solid rgba(245, 158, 11, 0.15)' }}>
-            <h4 style={{ fontSize: '13px', color: 'var(--color-orange)', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <AlertTriangle size={15} /> Nota de Conectividad Cosmos DB
-            </h4>
-            <p style={{ fontSize: '11.5px', lineHeight: '1.5', color: 'var(--text-muted)' }}>
-              Por defecto, el script de Terraform habilita CORS para cualquier origen. Si cambias la configuración en Azure, asegúrate de añadir <code>https://lively-mushroom-0ce55270f.7.azurestaticapps.net</code> en la sección de CORS de tu cuenta de Cosmos DB para permitir el acceso directo desde el navegador.
-            </p>
-          </div>
-        )}
 
       </div>
 

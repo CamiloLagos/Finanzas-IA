@@ -509,3 +509,174 @@ export async function parseDocumentWithGemini(fileData, mimeType, isText, apiKey
   const result = JSON.parse(cleanText.trim());
   return result.transactions || [];
 }
+
+function cleanJsonMarkdown(rawText) {
+  let cleanText = (rawText || '').trim();
+  if (cleanText.startsWith('```json')) {
+    cleanText = cleanText.substring(7);
+  } else if (cleanText.startsWith('```')) {
+    cleanText = cleanText.substring(3);
+  }
+  if (cleanText.endsWith('```')) {
+    cleanText = cleanText.substring(0, cleanText.length - 3);
+  }
+  return cleanText.trim();
+}
+
+/**
+ * Extrae la estructura completa de una tarjeta de crédito (incluyendo cupo, saldo,
+ * fechas de corte/pago, últimos 4 dígitos y compras diferidas) o un crédito de vehículo
+ * a partir de un extracto bancario.
+ */
+export async function parseDebtStatementWithGemini(fileData, mimeType, isText, apiKey, financialState) {
+  if (!apiKey) {
+    throw new Error('Se requiere una API Key de Gemini.');
+  }
+
+  const cardsList = (financialState?.cards || [])
+    .map(c => `- ${c.name}${c.last4 ? ` (*${c.last4})` : ''} (Cupo: ${c.limit}, Saldo: ${c.balance})`)
+    .join('\n');
+  const vehiclesList = (financialState?.vehicleLoans || [])
+    .map(v => `- ${v.name} (Saldo: ${v.balance}, Cuota: ${v.monthlyPayment})`)
+    .join('\n');
+
+  const prompt = `Actúa como un analizador financiero experto en extractos bancarios colombianos (Bancolombia, Banco Falabella, RappiCard, Banco de Occidente, Nu, Davivienda, etc.).
+Analiza el extracto adjunto y extrae los datos maestros de la TARJETA DE CRÉDITO o CRÉDITO DE VEHÍCULO/LIBRE INVERSIÓN.
+
+PRODUCTOS YA REGISTRADOS EN FINAI (úsalos para mapear el nombre exacto si corresponde al mismo producto):
+Tarjetas:
+${cardsList || 'Ninguna'}
+Créditos:
+${vehiclesList || 'Ninguno'}
+
+REGLAS DE EXTRACCIÓN:
+1. Determina si el documento corresponde a una tarjeta de crédito ("credit_card") o a un crédito amortizable ("vehicle_loan").
+2. Para "credit_card":
+   - "name": nombre claro de la tarjeta (si coincide con una ya registrada arriba, usa exactamente ese nombre; si es nueva, ej: "Banco Falabella", "RappiCard", "Visa Bancolombia").
+   - "last4": exactamente 4 dígitos finales de la tarjeta si aparecen en el extracto (ej: "9351"), o "" si no aparecen.
+   - "limit": cupo total aprobado en número (sin puntos ni símbolos).
+   - "balance": deuda/saldo total actual en número (o pago total si es el único disponible).
+   - "cutoffDay": día numérico del mes de corte (1..31; por defecto 15 si no aparece).
+   - "paymentDay": día numérico del mes límite de pago (1..31; por defecto 5 si no aparece).
+   - "deferredPurchases": arreglo con TODAS las compras a cuotas o compras de cartera que tengan más de 1 cuota pendiente:
+     * "description": nombre corto del comercio/concepto
+     * "amount": valor original total de la compra en número
+     * "installments": total de cuotas pactadas (entero >= 2)
+     * "remainingInstallments": cuotas restantes incluyendo la cuota actual por pagar (ej. si dice "03/24" o "cuota 3 de 24", calcula 24 - 3 + 1 = 22)
+     * "interestRate": tasa efectiva anual o mensual numérica (ej. 28.5 o 0 si no aparece)
+     * "date": fecha de la compra en formato YYYY-MM-DD
+3. Para "vehicle_loan":
+   - "name": nombre del crédito (si coincide con uno existente, usa el mismo).
+   - "totalAmount": monto original desembolsado o financiado.
+   - "balance": saldo de capital pendiente actual.
+   - "monthlyPayment": valor de la cuota mensual actual.
+   - "interestRate": tasa de interés numérica (por defecto 0).
+
+Devuelve ESTRICTAMENTE un JSON válido con uno de los objetos ("card" o "vehicleLoan") lleno según "kind":
+{
+  "kind": "credit_card" | "vehicle_loan",
+  "card": {
+    "name": "string",
+    "last4": "string",
+    "limit": number,
+    "balance": number,
+    "cutoffDay": number,
+    "paymentDay": number,
+    "deferredPurchases": [
+      {
+        "description": "string",
+        "amount": number,
+        "installments": number,
+        "remainingInstallments": number,
+        "interestRate": number,
+        "date": "YYYY-MM-DD"
+      }
+    ]
+  },
+  "vehicleLoan": {
+    "name": "string",
+    "totalAmount": number,
+    "balance": number,
+    "monthlyPayment": number,
+    "interestRate": number
+  }
+}
+No agregues markdown ni explicaciones fuera del JSON.`;
+
+  const parts = [];
+  if (isText) {
+    parts.push({ text: prompt + '\n\nCONTENIDO DEL ARCHIVO:\n' + fileData });
+  } else {
+    parts.push({
+      inlineData: {
+        mimeType,
+        data: fileData
+      }
+    });
+    parts.push({ text: prompt });
+  }
+
+  const responseText = await callGeminiAPI(apiKey, [{ parts }], {
+    responseMimeType: 'application/json',
+    temperature: 0.1
+  });
+
+  if (!responseText) {
+    throw new Error('No se pudo obtener una respuesta legible de la IA.');
+  }
+
+  const parsed = JSON.parse(cleanJsonMarkdown(responseText));
+  const kind = parsed.kind === 'vehicle_loan' ? 'vehicle_loan' : 'credit_card';
+
+  if (kind === 'vehicle_loan') {
+    const loan = parsed.vehicleLoan || {};
+    return {
+      kind: 'vehicle_loan',
+      vehicleLoan: {
+        name: String(loan.name || 'Crédito Bancario').trim(),
+        totalAmount: Math.max(0, Number(loan.totalAmount) || 0),
+        balance: Math.max(0, Number(loan.balance) || 0),
+        monthlyPayment: Math.max(0, Number(loan.monthlyPayment) || 0),
+        interestRate: Math.max(0, Number(loan.interestRate) || 0)
+      }
+    };
+  }
+
+  const card = parsed.card || {};
+  const rawLast4 = String(card.last4 || '').replace(/\D/g, '').slice(-4);
+  const clampDay = (val, fallback) => {
+    const n = parseInt(val, 10);
+    return Number.isInteger(n) && n >= 1 && n <= 31 ? n : fallback;
+  };
+
+  return {
+    kind: 'credit_card',
+    card: {
+      name: String(card.name || 'Tarjeta de Crédito').trim(),
+      last4: rawLast4.length === 4 ? rawLast4 : '',
+      limit: Math.max(0, Number(card.limit) || 0),
+      balance: Math.max(0, Number(card.balance) || 0),
+      cutoffDay: clampDay(card.cutoffDay, 15),
+      paymentDay: clampDay(card.paymentDay, 5),
+      deferredPurchases: Array.isArray(card.deferredPurchases)
+        ? card.deferredPurchases
+            .map(dp => {
+              const installments = Math.max(2, parseInt(dp.installments, 10) || 2);
+              const rawRem = parseInt(dp.remainingInstallments, 10);
+              const remainingInstallments = Number.isInteger(rawRem)
+                ? Math.max(0, Math.min(rawRem, installments))
+                : installments;
+              return {
+                description: String(dp.description || 'Compra diferida').trim(),
+                amount: Math.max(0, Number(dp.amount) || 0),
+                installments,
+                remainingInstallments,
+                interestRate: Math.max(0, Number(dp.interestRate) || 0),
+                date: typeof dp.date === 'string' && dp.date ? dp.date.split('T')[0] : ''
+              };
+            })
+            .filter(dp => dp.amount > 0 && dp.remainingInstallments > 0)
+        : []
+    }
+  };
+}
