@@ -5,6 +5,128 @@
  */
 
 /**
+ * Returns local calendar date formatted as 'YYYY-MM-DD' without UTC shift.
+ * @param {Date} [date=new Date()]
+ * @returns {string}
+ */
+export function getLocalDateISO(date = new Date()) {
+  const d = date instanceof Date && !isNaN(date) ? date : new Date();
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Parses an ISO date string ('YYYY-MM-DD' or 'YYYY-MM-DDTHH:mm...') in local timezone.
+ * Prevents UTC midnight off-by-one day shifts in negative UTC offsets (e.g. America/Bogota).
+ * @param {string} dateStr
+ * @returns {Date|null}
+ */
+export function parseLocalDate(dateStr) {
+  if (!dateStr) return null;
+  const datePart = String(dateStr).split('T')[0].trim();
+  const parts = datePart.split('-');
+  if (parts.length !== 3) return null;
+
+  const year = parseInt(parts[0], 10);
+  const month = parseInt(parts[1], 10);
+  const day = parseInt(parts[2], 10);
+  if (isNaN(year) || isNaN(month) || isNaN(day) || month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+
+  const parsed = new Date(year, month - 1, day);
+  if (
+    isNaN(parsed) ||
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
+/**
+ * Calculates remaining installments relative to a reference date using local calendar months.
+ * @param {string} purchaseDateStr - Original purchase date ('YYYY-MM-DD')
+ * @param {number} totalInstallments
+ * @param {Date} [referenceDate=new Date()]
+ * @returns {number}
+ */
+export function calculateRemainingInstallments(purchaseDateStr, totalInstallments, referenceDate = new Date()) {
+  const total = parseInt(totalInstallments, 10) || 1;
+  const purchaseDate = parseLocalDate(purchaseDateStr);
+  if (!purchaseDate) return total;
+
+  const ref = referenceDate instanceof Date && !isNaN(referenceDate) ? referenceDate : new Date();
+  const elapsedMonths =
+    (ref.getFullYear() - purchaseDate.getFullYear()) * 12 +
+    (ref.getMonth() - purchaseDate.getMonth());
+
+  if (elapsedMonths <= 0) return total;
+  return Math.max(0, total - elapsedMonths);
+}
+
+/**
+ * Parses a positive currency amount strictly, supporting Colombian formats
+ * (e.g. "150.000", "1.250.000", "COP201.800,00", "$ 1.250.000,50") and standard numbers.
+ * Returns NaN for invalid, negative, zero, or malformed values.
+ * @param {number|string} value
+ * @returns {number}
+ */
+export function parseColombianAmount(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : NaN;
+  }
+  if (typeof value !== 'string') return NaN;
+
+  const cleaned = value
+    .replace(/cop/gi, '')
+    .replace(/[$]/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+
+  if (!cleaned || /[^0-9.,]/.test(cleaned)) return NaN;
+
+  const hasDot = cleaned.includes('.');
+  const hasComma = cleaned.includes(',');
+  let normalized = cleaned;
+
+  if (hasDot && hasComma) {
+    const lastDot = cleaned.lastIndexOf('.');
+    const lastComma = cleaned.lastIndexOf(',');
+    if (lastComma > lastDot) {
+      // Colombian / European style: 201.800,00 or 1.250.000,50
+      normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      // US style: 1,250,000.50
+      normalized = cleaned.replace(/,/g, '');
+    }
+  } else if (hasDot) {
+    if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+      normalized = cleaned.replace(/\./g, '');
+    } else if (/^\d+\.\d{1,2}$/.test(cleaned)) {
+      normalized = cleaned;
+    } else {
+      return NaN;
+    }
+  } else if (hasComma) {
+    if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
+      normalized = cleaned.replace(/,/g, '');
+    } else if (/^\d+,\d{1,2}$/.test(cleaned)) {
+      normalized = cleaned.replace(',', '.');
+    } else {
+      return NaN;
+    }
+  }
+
+  const parsed = Number(normalized);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : NaN;
+}
+
+/**
  * Normalizes text by removing diacritics, lowercase, and removing non-alphanumeric chars.
  * @param {string} text
  * @returns {string}
@@ -265,7 +387,7 @@ export function getDaysInMonth(year, month) {
  * @returns {string} Safe ISO date string 'YYYY-MM-DD'
  */
 export function adjustTransactionAccountingDate(txDate, paymentMethod, targetName, cards = []) {
-  const baseDate = txDate || new Date().toISOString().split('T')[0];
+  const baseDate = txDate || getLocalDateISO();
   const parts = baseDate.split('-');
   let year = parseInt(parts[0], 10);
   let month = parseInt(parts[1], 10);

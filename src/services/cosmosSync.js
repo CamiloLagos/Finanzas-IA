@@ -24,7 +24,7 @@ function getClient(endpoint, key) {
  * @param {string} userId - ID de Hogar / Familia (Partition Key y ID del documento)
  * @param {Object} state - Estado financiero (balance, transactions, cards, etc.)
  */
-export async function saveStateToCosmos(endpoint, key, userId, state) {
+export async function saveStateToCosmos(endpoint, key, userId, state, options = {}) {
   const client = getClient(endpoint, key);
   if (!client) return { success: false, error: 'Credenciales de Cosmos DB incompletas.' };
 
@@ -46,10 +46,24 @@ export async function saveStateToCosmos(endpoint, key, userId, state) {
       updatedAt: new Date().toISOString()
     };
 
-    // Realizar un upsert (crear o reemplazar)
-    const { resource } = await container.items.upsert(doc);
-    return { success: true, resource };
+    // Control de concurrencia optimista con _etag si se proporcionó
+    const result = options.etag
+      ? await container.item(userId, userId).replace(doc, {
+          accessCondition: { type: 'IfMatch', condition: options.etag }
+        })
+      : await container.items.upsert(doc);
+
+    const { resource } = result;
+    return { success: true, resource, etag: resource?._etag || null };
   } catch (error) {
+    if (error.code === 412 || error.statusCode === 412) {
+      return {
+        success: false,
+        conflict: true,
+        statusCode: 412,
+        error: 'Conflicto de concurrencia (412): el documento en Cosmos DB fue actualizado por otro proceso.'
+      };
+    }
     console.error("Error guardando en Cosmos DB:", error);
     return { 
       success: false, 
@@ -77,6 +91,7 @@ export async function loadStateFromCosmos(endpoint, key, userId) {
     if (resource) {
       return { 
         success: true, 
+        etag: resource._etag || null,
         state: {
           balance: resource.balance !== undefined ? resource.balance : 0,
           transactions: resource.transactions || [],

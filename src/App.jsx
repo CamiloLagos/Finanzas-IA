@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Wallet, CreditCard, Users, Settings as SettingsIcon, MessageSquare, Bot } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import DebtsManager from './components/DebtsManager';
@@ -9,7 +9,8 @@ import Settings from './components/Settings';
 import { startTelegramPolling, stopTelegramPolling, sendTelegramMessage } from './services/telegramBot';
 import { parseTransactionTextLocal, parseTransactionTextGemini } from './services/aiParser';
 import { saveStateToCosmos, loadStateFromCosmos } from './services/cosmosSync';
-import { adjustTransactionAccountingDate, calculateInstallmentPayment } from './utils/financialMath';
+import { calculateInstallmentPayment, getLocalDateISO } from './utils/financialMath';
+import { applyTransaction, revertTransaction, mergeRemoteTransactions } from './utils/transactionEngine';
 
 // Credenciales por defecto cargadas de variables de entorno locales (seguras)
 const DEFAULT_COSMOS_ENDPOINT = import.meta.env.VITE_COSMOS_ENDPOINT || '';
@@ -19,6 +20,9 @@ const DEFAULT_COSMOS_USERID = import.meta.env.VITE_COSMOS_USERID || 'hogar-lagos
 export default function App() {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [initialLoadDone, setInitialLoadDone] = useState(false);
+  const cosmosEtagRef = useRef(null);
+  // true cuando la carga inicial desde Cosmos terminó (o no hay documento): habilita el autoguardado
+  const [cloudReady, setCloudReady] = useState(false);
   
   // Financial State
   const [balance, setBalance] = useState(0);
@@ -40,6 +44,22 @@ export default function App() {
 
   // Chat History
   const [chatHistory, setChatHistory] = useState([]);
+
+  // Último estado financiero conocido (incluye cambios aún no renderizados), para que varias
+  // transacciones registradas en el mismo ciclo (p. ej. importación masiva) no se pisen entre sí.
+  const financialRef = useRef({ balance: 0, transactions: [], cards: [], vehicleLoans: [], friends: [] });
+  useEffect(() => {
+    financialRef.current = { balance, transactions, cards, vehicleLoans, friends };
+  }, [balance, transactions, cards, vehicleLoans, friends]);
+
+  const commitFinancialState = (next) => {
+    financialRef.current = next;
+    setBalance(next.balance);
+    setTransactions(next.transactions);
+    setCards(next.cards);
+    setVehicleLoans(next.vehicleLoans);
+    setFriends(next.friends);
+  };
 
   // 1. LOAD STATE FROM LOCALSTORAGE ON MOUNT & AUTO SYNC WITH COSMOS
   useEffect(() => {
@@ -97,10 +117,13 @@ export default function App() {
   // Carga inicial asíncrona desde Azure Cosmos DB
   const loadInitialDataFromCloud = async (endpoint, key, userId) => {
     if (!endpoint || !key) return;
+    setCloudReady(false);
+    cosmosEtagRef.current = null;
     try {
       console.log("Cargando datos iniciales desde Azure Cosmos DB...");
       const result = await loadStateFromCosmos(endpoint, key, userId);
       if (result.success) {
+        cosmosEtagRef.current = result.etag || null;
         setBalance(result.state.balance);
         setTransactions(result.state.transactions);
         setCards(result.state.cards.map(c => ({ ...c, deferredPurchases: c.deferredPurchases || [] })));
@@ -109,8 +132,13 @@ export default function App() {
         if (result.state.fixedSalary !== undefined) setFixedSalary(result.state.fixedSalary);
         if (result.state.recurringBills) setRecurringBills(result.state.recurringBills);
         console.log("✅ Datos sincronizados desde la base de datos de Azure.");
-      } else {
+        setCloudReady(true);
+      } else if (result.error === 'no_found' || (result.error || '').startsWith('Documento no encontrado')) {
         console.log("No se detectaron datos en Azure Cosmos DB, usando almacenamiento local.");
+        setCloudReady(true);
+      } else {
+        // Error de red/permisos: no se habilita el autoguardado para no sobrescribir la nube a ciegas.
+        console.warn("No se pudo leer Cosmos DB; el autoguardado queda en pausa hasta recargar:", result.error);
       }
     } catch (error) {
       console.error("Error al realizar la sincronización inicial con Cosmos DB:", error);
@@ -189,25 +217,61 @@ export default function App() {
     if (!initialLoadDone) return;
     if (!cosmosEndpoint || !cosmosKey || !cosmosUserId) return;
 
+    // No guardar hasta que la carga inicial desde la nube termine: si no, un estado viejo de
+    // localStorage podría sobrescribir (upsert sin etag) lo que se agregó desde otro proceso.
+    if (!cloudReady) return;
+
     const timer = setTimeout(async () => {
       console.log("Sincronizando cambios con Azure Cosmos DB...");
+      const buildPayload = (fin) => ({
+        balance: fin.balance,
+        transactions: fin.transactions,
+        cards: fin.cards,
+        vehicleLoans: fin.vehicleLoans,
+        friends: fin.friends,
+        fixedSalary,
+        recurringBills
+      });
       try {
-        await saveStateToCosmos(cosmosEndpoint, cosmosKey, cosmosUserId, {
-          balance,
-          transactions,
-          cards,
-          vehicleLoans,
-          friends,
-          fixedSalary,
-          recurringBills
+        const res = await saveStateToCosmos(cosmosEndpoint, cosmosKey, cosmosUserId, buildPayload(financialRef.current), {
+          etag: cosmosEtagRef.current
         });
+        if (res.success) {
+          cosmosEtagRef.current = res.etag || null;
+        } else if (res.conflict) {
+          console.warn("Conflicto 412 al sincronizar con Cosmos DB; integrando cambios remotos...");
+          const fresh = await loadStateFromCosmos(cosmosEndpoint, cosmosKey, cosmosUserId);
+          if (fresh.success) {
+            cosmosEtagRef.current = fresh.etag || null;
+            // Reaplica (con su efecto en saldos y tarjetas) las transacciones que solo existen en la nube.
+            const { state: merged, mergedCount } = mergeRemoteTransactions(
+              financialRef.current,
+              fresh.state.transactions || []
+            );
+            if (mergedCount > 0) {
+              commitFinancialState(merged);
+            }
+            const retryRes = await saveStateToCosmos(
+              cosmosEndpoint,
+              cosmosKey,
+              cosmosUserId,
+              buildPayload(merged),
+              { etag: cosmosEtagRef.current }
+            );
+            if (retryRes.success) {
+              cosmosEtagRef.current = retryRes.etag || null;
+            } else {
+              console.error("No se pudo guardar tras integrar cambios remotos:", retryRes.error);
+            }
+          }
+        }
       } catch (err) {
         console.error("Auto-sync error Cosmos DB:", err);
       }
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, cosmosEndpoint, cosmosKey, cosmosUserId, initialLoadDone]);
+  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, cosmosEndpoint, cosmosKey, cosmosUserId, initialLoadDone, cloudReady]);
 
   // Clean up Telegram Bot Polling when app unmounts
   useEffect(() => {
@@ -311,258 +375,26 @@ export default function App() {
     setCosmosEndpoint(config.endpoint);
     setCosmosKey(config.key);
     setCosmosUserId(config.userId);
+    // Con otra base/documento el etag anterior ya no aplica: recargar antes de volver a guardar.
+    loadInitialDataFromCloud(config.endpoint, config.key, config.userId);
   };
 
 
-  // ADD MANUAL TRANSACTION CALLBACK
-  // AUXILIAR: Calcular cuotas restantes basadas en la diferencia de meses con la fecha actual
-  const calculateRemainingInstallments = (purchaseDateStr, totalInstallments) => {
-    const today = new Date();
-    const purchaseDate = new Date(purchaseDateStr);
-    if (isNaN(purchaseDate)) return totalInstallments;
-
-    const yearsDiff = today.getFullYear() - purchaseDate.getFullYear();
-    const monthsDiff = today.getMonth() - purchaseDate.getMonth();
-    const elapsedMonths = (yearsDiff * 12) + monthsDiff;
-
-    if (elapsedMonths <= 0) {
-      return totalInstallments;
-    }
-
-    const remaining = totalInstallments - elapsedMonths;
-    return Math.max(0, remaining);
-  };
-
-  // ADD MANUAL TRANSACTION CALLBACK
+  // ADD / REMOVE TRANSACTIONS — lógica contable compartida con scripts/ (src/utils/transactionEngine.js)
   const handleAddTransaction = (tx) => {
-    const installments = tx.installments || 1;
-    const interestRate = tx.interestRate || 0;
-    let finalDate = tx.date || new Date().toISOString().split('T')[0];
-
-    // Ajuste contable seguro: preserva contado/débito y solo ajusta tarjeta superando corte
-    if (tx.type === 'expense') {
-      const paymentMethod = tx.targetName ? 'card' : 'cash';
-      finalDate = adjustTransactionAccountingDate(tx.date, paymentMethod, tx.targetName, cards);
+    const result = applyTransaction(financialRef.current, tx);
+    if (!result.ok) {
+      console.warn(`Transacción no registrada (${result.reason}):`, tx);
+      return;
     }
-
-    if (tx.type === 'expense') {
-      if (tx.targetName) {
-        setCards(prev => {
-          const exists = prev.find(c => c.name.toLowerCase() === tx.targetName.toLowerCase());
-          if (exists) {
-            return prev.map(c => {
-              if (c.name.toLowerCase() === tx.targetName.toLowerCase()) {
-                const updatedDeferred = [...(c.deferredPurchases || [])];
-                
-                let debtToAdd = tx.amount;
-                if (installments > 1) {
-                  const remaining = tx.remainingInstallments !== undefined && tx.remainingInstallments !== null
-                    ? tx.remainingInstallments
-                    : calculateRemainingInstallments(finalDate, installments);
-                  
-                  if (remaining > 0) {
-                    updatedDeferred.push({
-                      id: tx.id || Date.now().toString(),
-                      description: tx.description,
-                      amount: tx.amount,
-                      installments: installments,
-                      remainingInstallments: remaining,
-                      interestRate: interestRate,
-                      date: finalDate
-                    });
-                    debtToAdd = (tx.amount / installments) * remaining;
-                  } else {
-                    debtToAdd = 0;
-                  }
-                }
-
-                return {
-                  ...c,
-                  balance: c.balance + debtToAdd,
-                  deferredPurchases: updatedDeferred
-                };
-              }
-              return c;
-            });
-          } else {
-            let debtToAdd = tx.amount;
-            let deferredList = [];
-            if (installments > 1) {
-              const remaining = tx.remainingInstallments !== undefined && tx.remainingInstallments !== null
-                ? tx.remainingInstallments
-                : calculateRemainingInstallments(finalDate, installments);
-              
-              if (remaining > 0) {
-                deferredList.push({
-                  id: tx.id || Date.now().toString(),
-                  description: tx.description,
-                  amount: tx.amount,
-                  installments: installments,
-                  remainingInstallments: remaining,
-                  interestRate: interestRate,
-                  date: finalDate
-                });
-                debtToAdd = (tx.amount / installments) * remaining;
-              } else {
-                debtToAdd = 0;
-              }
-            }
-
-            const newCard = {
-              name: tx.targetName,
-              limit: 3000000,
-              balance: debtToAdd,
-              cutoffDay: 15,
-              paymentDay: 30,
-              deferredPurchases: deferredList
-            };
-            return [...prev, newCard];
-          }
-        });
-      } else {
-        setBalance(prev => prev - tx.amount);
-      }
-    } else if (tx.type === 'income') {
-      setBalance(prev => prev + tx.amount);
-    } else if (tx.type === 'card_payment') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setCards(prev => prev.map(c => 
-        c.name.toLowerCase() === tx.targetName.toLowerCase() ? { ...c, balance: Math.max(0, c.balance - tx.amount) } : c
-      ));
-    } else if (tx.type === 'loan_payment') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setVehicleLoans(prev => prev.map(v => 
-        v.name.toLowerCase() === tx.targetName.toLowerCase() ? { ...v, balance: Math.max(0, v.balance - tx.amount) } : v
-      ));
-    } else if (tx.type === 'friend_lend') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setFriends(prev => {
-        const exists = prev.find(f => f.name.toLowerCase() === tx.targetName.toLowerCase());
-        if (exists) {
-          return prev.map(f => f.name.toLowerCase() === tx.targetName.toLowerCase() 
-            ? { ...f, type: 'por_cobrar', balance: f.balance + tx.amount } : f
-          );
-        }
-        return [...prev, { name: tx.targetName, type: 'por_cobrar', balance: tx.amount }];
-      });
-    } else if (tx.type === 'friend_borrow') {
-      setBalance(prev => prev + tx.amount);
-      setFriends(prev => {
-        const exists = prev.find(f => f.name.toLowerCase() === tx.targetName.toLowerCase());
-        if (exists) {
-          return prev.map(f => f.name.toLowerCase() === tx.targetName.toLowerCase() 
-            ? { ...f, type: 'por_pagar', balance: f.balance + tx.amount } : f
-          );
-        }
-        return [...prev, { name: tx.targetName, type: 'por_pagar', balance: tx.amount }];
-      });
-    } else if (tx.type === 'friend_payback') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === tx.targetName.toLowerCase() ? { ...f, balance: Math.max(0, f.balance - tx.amount) } : f
-      ));
-    } else if (tx.type === 'friend_receive_payback') {
-      setBalance(prev => prev + tx.amount);
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === tx.targetName.toLowerCase() ? { ...f, balance: Math.max(0, f.balance - tx.amount) } : f
-      ));
-    }
-
-    const txToSave = {
-      ...tx,
-      originalDate: tx.originalDate || tx.date || finalDate,
-      date: finalDate,
-      installments,
-      interestRate
-    };
-    setTransactions(prev => [txToSave, ...prev]);
+    commitFinancialState(result.state);
   };
 
-  // REMOVE TRANSACTION CALLBACK
   const handleRemoveTransaction = (id) => {
-    const tx = transactions.find(t => t.id === id);
-    if (!tx) return;
-
-    if (tx.type === 'expense') {
-      if (tx.targetName) {
-        setCards(prev => prev.map(c => {
-          if (c.name.toLowerCase() === tx.targetName.toLowerCase()) {
-            const deferredItem = (c.deferredPurchases || []).find(
-              d => d.id === id || (tx.deferredPurchaseId && d.id === tx.deferredPurchaseId)
-            );
-            const remaining = deferredItem ? (deferredItem.remainingInstallments !== undefined ? deferredItem.remainingInstallments : deferredItem.installments) : 0;
-            const amountToDeduct = deferredItem
-              ? (deferredItem.amount / deferredItem.installments) * remaining
-              : tx.amount;
-            const remainingDeferred = (c.deferredPurchases || []).filter(
-              d => d.id !== id && (!tx.deferredPurchaseId || d.id !== tx.deferredPurchaseId)
-            );
-            const rawBalance = c.balance - amountToDeduct;
-            const newBalance = (remainingDeferred.length === 0 && rawBalance < 1) || Math.abs(rawBalance) < 0.01
-              ? 0
-              : Math.max(0, Math.round(rawBalance * 100) / 100);
-
-            return {
-              ...c,
-              balance: newBalance,
-              deferredPurchases: remainingDeferred
-            };
-          }
-          return c;
-        }));
-      } else {
-        setBalance(prev => prev + tx.amount);
-      }
-    } else if (tx.type === 'income') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-    } else if (tx.type === 'card_payment') {
-      setBalance(prev => prev + tx.amount);
-      const principalToRestore = (tx.principalAmount !== undefined && tx.principalAmount !== null)
-        ? tx.principalAmount
-        : tx.amount;
-      setCards(prev => prev.map(c => 
-        c.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...c, balance: c.balance + principalToRestore }
-          : c
-      ));
-    } else if (tx.type === 'loan_payment') {
-      setBalance(prev => prev + tx.amount);
-      setVehicleLoans(prev => prev.map(v => 
-        v.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...v, balance: v.balance + tx.amount }
-          : v
-      ));
-    } else if (tx.type === 'friend_lend') {
-      setBalance(prev => prev + tx.amount);
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...f, balance: Math.max(0, f.balance - tx.amount) }
-          : f
-      ));
-    } else if (tx.type === 'friend_borrow') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...f, balance: Math.max(0, f.balance - tx.amount) }
-          : f
-      ));
-    } else if (tx.type === 'friend_payback') {
-      setBalance(prev => prev + tx.amount);
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...f, balance: f.balance + tx.amount }
-          : f
-      ));
-    } else if (tx.type === 'friend_receive_payback') {
-      setBalance(prev => Math.max(0, prev - tx.amount));
-      setFriends(prev => prev.map(f => 
-        f.name.toLowerCase() === (tx.targetName || '').toLowerCase()
-          ? { ...f, balance: f.balance + tx.amount }
-          : f
-      ));
+    const result = revertTransaction(financialRef.current, id);
+    if (result.ok) {
+      commitFinancialState(result.state);
     }
-
-    setTransactions(prev => prev.filter(t => t.id !== id));
   };
 
   // CARD MANAGEMENT
@@ -579,23 +411,16 @@ export default function App() {
   };
 
   const handlePayCard = (cardName, amount) => {
-    setBalance(prev => Math.max(0, prev - amount));
-    setCards(prev => prev.map(c => 
-      c.name === cardName ? { ...c, balance: Math.max(0, c.balance - amount) } : c
-    ));
-    
-    const tx = {
-      id: Date.now().toString(),
+    handleAddTransaction({
       type: 'card_payment',
       amount,
       category: 'Servicios',
       description: `Pago Tarjeta: ${cardName}`,
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateISO(),
       targetName: cardName,
       installments: 1,
       interestRate: 0
-    };
-    setTransactions(prev => [tx, ...prev]);
+    });
   };
 
   // PROCESS MONTHLY CARD BILLING
@@ -627,7 +452,7 @@ export default function App() {
     const totalToPay = totalPrincipalPaid + totalInterestPaid;
     if (totalToPay <= 0) return;
 
-    setBalance(prev => Math.max(0, prev - totalToPay));
+    setBalance(prev => prev - totalToPay);
     setCards(prev => prev.map(c => {
       if (c.name.toLowerCase() === cardName.toLowerCase()) {
         const rawBalance = c.balance - totalPrincipalPaid;
@@ -646,7 +471,7 @@ export default function App() {
 
     const dateStr = customMonth 
       ? `${customMonth}-${String(card.paymentDay || 10).padStart(2, '0')}` 
-      : new Date().toISOString().split('T')[0];
+      : getLocalDateISO();
 
     const tx = {
       id: Date.now().toString(),
@@ -674,27 +499,16 @@ export default function App() {
   };
 
   const handlePayVehicleLoan = (loanName, amount, customMonth = null) => {
-    setBalance(prev => Math.max(0, prev - amount));
-    setVehicleLoans(prev => prev.map(v => 
-      v.name === loanName ? { ...v, balance: Math.max(0, v.balance - amount) } : v
-    ));
-
-    const dateStr = customMonth 
-      ? `${customMonth}-10` 
-      : new Date().toISOString().split('T')[0];
-
-    const tx = {
-      id: Date.now().toString(),
+    handleAddTransaction({
       type: 'loan_payment',
       amount,
       category: 'Transporte',
       description: `Pago cuota Crédito Vehículo: ${loanName}`,
-      date: dateStr,
+      date: customMonth ? `${customMonth}-10` : getLocalDateISO(),
       targetName: loanName,
       installments: 1,
       interestRate: 0
-    };
-    setTransactions(prev => [tx, ...prev]);
+    });
   };
 
   // FRIENDS DEBT MANAGEMENT
@@ -718,43 +532,17 @@ export default function App() {
     const friend = friends.find(f => f.name === friendName);
     if (!friend) return;
 
-    if (friend.type === 'por_pagar') {
-      setBalance(prev => Math.max(0, prev - amount));
-      setFriends(prev => prev.map(f => 
-        f.name === friendName ? { ...f, balance: Math.max(0, f.balance - amount) } : f
-      ));
-      
-      const tx = {
-        id: Date.now().toString(),
-        type: 'friend_payback',
-        amount,
-        category: 'Otros',
-        description: `Pago de deuda a ${friendName}`,
-        date: new Date().toISOString().split('T')[0],
-        targetName: friendName,
-        installments: 1,
-        interestRate: 0
-      };
-      setTransactions(prev => [tx, ...prev]);
-    } else {
-      setBalance(prev => prev + amount);
-      setFriends(prev => prev.map(f => 
-        f.name === friendName ? { ...f, balance: Math.max(0, f.balance - amount) } : f
-      ));
-
-      const tx = {
-        id: Date.now().toString(),
-        type: 'friend_receive_payback',
-        amount,
-        category: 'Otros',
-        description: `${friendName} pagó de deuda`,
-        date: new Date().toISOString().split('T')[0],
-        targetName: friendName,
-        installments: 1,
-        interestRate: 0
-      };
-      setTransactions(prev => [tx, ...prev]);
-    }
+    const isPayingMyDebt = friend.type === 'por_pagar';
+    handleAddTransaction({
+      type: isPayingMyDebt ? 'friend_payback' : 'friend_receive_payback',
+      amount,
+      category: 'Otros',
+      description: isPayingMyDebt ? `Pago de deuda a ${friendName}` : `${friendName} pagó de deuda`,
+      date: getLocalDateISO(),
+      targetName: friendName,
+      installments: 1,
+      interestRate: 0
+    });
   };
 
   // REGISTER PARSED TRANSACTION FROM CHAT/TELEGRAM
@@ -767,7 +555,7 @@ export default function App() {
       amount: result.amount,
       category: result.category || 'Otros',
       description: result.description || 'Transacción registrada',
-      date: new Date().toISOString().split('T')[0],
+      date: getLocalDateISO(),
       targetName: result.targetName || '',
       installments: result.installments || 1,
       interestRate: result.interestRate || 0

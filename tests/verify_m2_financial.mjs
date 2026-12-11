@@ -16,7 +16,11 @@ import {
   isDuplicateTransaction,
   normalizeText,
   levenshteinDistance,
-  isDescriptionSimilar
+  isDescriptionSimilar,
+  getLocalDateISO,
+  parseLocalDate,
+  calculateRemainingInstallments,
+  parseColombianAmount
 } from '../src/utils/financialMath.js';
 
 let totalChecks = 0;
@@ -305,6 +309,39 @@ if (frenchBugFound) {
   });
 }
 
+// -----------------------------------------------------------------------------
+// SECTION 8: Colombian Amount Parsing & Local Timezone Date Safety
+// -----------------------------------------------------------------------------
+console.log('\n--- SECTION 8: Colombian Amount Parsing & Local Timezone Date Safety ---');
+
+check(parseColombianAmount(150000) === 150000, 'Numeric amount 150000 accepted as-is');
+check(parseColombianAmount('150.000') === 150000, 'Colombian thousands format "150.000" -> 150000');
+check(parseColombianAmount('1.250.000') === 1250000, 'Colombian millions format "1.250.000" -> 1250000');
+check(parseColombianAmount('COP201.800,00') === 201800, 'Bancolombia string "COP201.800,00" -> 201800');
+check(parseColombianAmount('$ 1.250.000,50') === 1250000.5, 'Formatted string "$ 1.250.000,50" -> 1250000.5');
+check(parseColombianAmount('150000.50') === 150000.5, 'Decimal dot string "150000.50" -> 150000.5');
+check(Number.isNaN(parseColombianAmount('')), 'Empty string rejected as NaN');
+check(Number.isNaN(parseColombianAmount('-10')), 'Negative string "-10" rejected as NaN');
+check(Number.isNaN(parseColombianAmount('abc')), 'Non-numeric string "abc" rejected as NaN');
+check(Number.isNaN(parseColombianAmount('1.2.3')), 'Malformed dotted string "1.2.3" rejected as NaN');
+
+const bogotaNightRef = new Date(2026, 11, 11, 21, 30, 0); // Dec 11, 2026 at 21:30 local
+check(getLocalDateISO(bogotaNightRef) === '2026-12-11', 'getLocalDateISO preserves local day at 21:30 instead of shifting to UTC tomorrow');
+
+const decFirst = parseLocalDate('2026-12-01');
+check(
+  decFirst !== null && decFirst.getFullYear() === 2026 && decFirst.getMonth() === 11 && decFirst.getDate() === 1,
+  'parseLocalDate("2026-12-01") stays on Dec 1 in local timezone'
+);
+check(
+  calculateRemainingInstallments('2026-12-01', 6, bogotaNightRef) === 6,
+  'Remaining installments for purchase on 2026-12-01 referenced 2026-12-11 is 6 (0 elapsed months)'
+);
+check(
+  calculateRemainingInstallments('2026-11-20', 6, bogotaNightRef) === 5,
+  'Remaining installments for original purchase on 2026-11-20 referenced 2026-12-11 is 5 (1 elapsed month)'
+);
+
 console.log('\n======================================================================');
 console.log(`OVERALL TEST SUMMARY:`);
 console.log(`  Total Checks: ${totalChecks}`);
@@ -318,5 +355,5 @@ if (defectsFound.length > 0) {
   console.log(JSON.stringify(defectsFound, null, 2));
 }
 
-// Exit code 0 if all primary checks passed, so orchestrator/script runner can review the output
-process.exit(0);
+// Exit non-zero if any check failed
+process.exit(failedChecks > 0 ? 1 : 0);

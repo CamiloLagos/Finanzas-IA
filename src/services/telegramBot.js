@@ -119,27 +119,37 @@ export function startTelegramPolling(token, onTransactionMessage, onStatusChange
 }
 
 /**
- * Envía un mensaje a un chat de Telegram
+ * Envía un mensaje a un chat de Telegram.
+ * @param {string} token
+ * @param {string|number} chatId
+ * @param {string} text
+ * @param {{ parseMode?: 'Markdown' | 'MarkdownV2' | 'HTML' | null }} [options]
+ *   Usa 'HTML' (escapando &, <, >) cuando el texto incluya contenido externo como descripciones de correos.
+ * @returns {Promise<boolean>} true si Telegram aceptó el mensaje
  */
-export async function sendTelegramMessage(token, chatId, text) {
+export async function sendTelegramMessage(token, chatId, text, options = {}) {
+  const { parseMode = 'Markdown' } = options;
   try {
     const url = `https://api.telegram.org/bot${token}/sendMessage`;
+    const body = { chat_id: chatId, text };
+    if (parseMode) body.parse_mode = parseMode;
+
     const response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: text,
-        parse_mode: 'Markdown'
-      })
+      body: JSON.stringify(body)
     });
 
     if (!response.ok) {
-      console.error(`Error enviando mensaje a Telegram (${response.status})`);
+      const detail = await response.text().catch(() => '');
+      console.error(`Error enviando mensaje a Telegram (${response.status}) ${detail}`.trim());
+      return false;
     }
+    return true;
   } catch (error) {
     console.error("Error al enviar mensaje a Telegram:", error);
+    return false;
   }
 }

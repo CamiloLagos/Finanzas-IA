@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw } from 'lucide-react';
 import { parseDocumentWithGemini } from '../services/aiParser';
-import { isDuplicateTransaction } from '../utils/financialMath';
+import { isDuplicateTransaction, getLocalDateISO } from '../utils/financialMath';
 
 export default function Transactions({ 
   transactions, 
@@ -17,7 +17,7 @@ export default function Transactions({
   const [amount, setAmount] = useState('');
   const [category, setCategory] = useState('Alimentación');
   const [description, setDescription] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getLocalDateISO());
   const [selectedCard, setSelectedCard] = useState('');
   const [installments, setInstallments] = useState(1);
   const [interestRate, setInterestRate] = useState(0);
@@ -145,7 +145,7 @@ export default function Transactions({
         amount: t.amount,
         category: t.category || 'Otros',
         description: t.description || 'Gasto importado',
-        date: t.date || new Date().toISOString().split('T')[0],
+        date: t.date || getLocalDateISO(),
         targetName: t.targetName || '',
         installments: t.installments || 1,
         remainingInstallments: t.remainingInstallments,
