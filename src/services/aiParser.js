@@ -12,14 +12,34 @@ function normalizeText(text) {
 }
 
 /**
- * Realiza peticiones a la API de Gemini intentando múltiples modelos de forma secuencial en caso de error 404.
+ * Modelos de Gemini en orden de preferencia. `gemini-flash-latest` es el alias oficial que Google
+ * actualiza solo (avisa por correo 2 semanas antes de cambiarlo); los siguientes son versiones
+ * estables fijas de respaldo por si el alias falla. Revisar https://ai.google.dev/gemini-api/docs/deprecations
+ * (gemini-1.5-* y gemini-2.0-flash ya fueron retirados).
  */
-async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs = 20000) {
-  const models = [
-    'gemini-1.5-flash',
-    'gemini-2.0-flash',
-    'gemini-1.5-pro'
-  ];
+export const GEMINI_MODELS = Object.freeze([
+  'gemini-flash-latest',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite'
+]);
+
+/**
+ * Modelos rápidos para textos cortos (mensajes de Telegram/chat): Flash-Lite responde en ~1 s y
+ * basta para extraer un movimiento; Flash queda de respaldo. Los documentos usan GEMINI_MODELS.
+ */
+export const GEMINI_FAST_MODELS = Object.freeze([
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest'
+]);
+
+/**
+ * Realiza peticiones a la API de Gemini intentando los modelos en orden cuando uno no existe
+ * (404/410), está saturado (503/429) o tarda más de timeoutMs.
+ */
+async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs = 20000, models = GEMINI_MODELS) {
 
   let lastError = null;
 
@@ -29,9 +49,10 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs 
 
     try {
       console.log(`Intentando conectar con el modelo Gemini: ${model}...`);
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`, {
+      // La clave va en un encabezado, no en la URL, para que no quede en logs ni historiales.
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
           contents,
           generationConfig
@@ -39,9 +60,9 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs 
         signal: controller.signal
       });
 
-      if (response.status === 404) {
-        console.warn(`El modelo ${model} retornó 404 (No Encontrado). Intentando el siguiente...`);
-        lastError = new Error(`El modelo ${model} no está disponible en tu región/cuenta (404).`);
+      if (response.status === 404 || response.status === 410) {
+        console.warn(`El modelo ${model} retornó ${response.status} (no disponible o retirado). Intentando el siguiente...`);
+        lastError = new Error(`El modelo ${model} no está disponible (${response.status}).`);
         continue;
       }
 
@@ -77,6 +98,36 @@ async function callGeminiAPI(apiKey, contents, generationConfig = {}, timeoutMs 
 }
 
 /**
+ * Extrae el primer monto de un texto normalizado (minúsculas, sin tildes), entendiendo formatos
+ * colombianos: separador de miles con punto, decimales con coma y multiplicadores hablados
+ * ("mil", "k", "lucas" = ×1.000; "millón/millones", "palos" = ×1.000.000).
+ * @param {string} norm
+ * @returns {number} Monto o NaN si no hay ninguno
+ */
+const AMOUNT_REGEX = /(?:\$|usd|eur|cop)?\s*(\d+(?:[.,]\d+)*)\s*(millones|mill[oó]n|palos?|mil|lucas?|k)?\b/i;
+
+export function extractAmountFromText(norm) {
+  const match = norm.match(AMOUNT_REGEX);
+  if (!match) return NaN;
+
+  const raw = match[1];
+  const unit = (match[2] || '').toLowerCase();
+  const multiplier = /^(millones|mill[oó]n|palos?)$/.test(unit) ? 1e6 : unit ? 1e3 : 1;
+
+  let numStr;
+  if (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(raw)) {
+    numStr = raw.replace(/\./g, '').replace(',', '.');      // 1.250.000,50
+  } else if (/^\d{1,3}(,\d{3})+$/.test(raw) && multiplier === 1) {
+    numStr = raw.replace(/,/g, '');                          // 1,250,000
+  } else {
+    numStr = raw.replace(',', '.');                          // 15000 · 1,5 · 1.5
+  }
+
+  const amount = parseFloat(numStr) * multiplier;
+  return Number.isFinite(amount) && amount > 0 ? Math.round(amount * 100) / 100 : NaN;
+}
+
+/**
  * Analizador local basado en reglas heurísticas y expresiones regulares
  */
 export function parseTransactionTextLocal(text, financialState) {
@@ -93,25 +144,8 @@ export function parseTransactionTextLocal(text, financialState) {
     replyMessage: ''
   };
 
-  // 1. Extraer Monto
-  const amountRegex = /(?:(?:\$|usd|eur|cop)?\s*)(\d+(?:\.\d{3})*(?:,\d+)?)(?:\s*(?:k|mil))?/i;
-  const matchAmount = norm.match(amountRegex);
-  
-  if (matchAmount) {
-    let numStr = matchAmount[1].replace(/\./g, '').replace(',', '.');
-    let amount = parseFloat(numStr);
-    
-    const afterAmount = norm.substring(matchAmount.index + matchAmount[0].length);
-    if (/^\s*(k|mil)\b/i.test(afterAmount) || /k\b/i.test(matchAmount[0])) {
-      if (amount < 1000) amount *= 1000;
-    }
-    result.amount = amount;
-  } else {
-    const fallbackNumbers = norm.match(/\d+/);
-    if (fallbackNumbers) {
-      result.amount = parseFloat(fallbackNumbers[0]);
-    }
-  }
+  // 1. Extraer Monto (soporta "15000", "240.000", "240 mil", "1,5 millones", "2 palos", "50 lucas", "30k")
+  result.amount = extractAmountFromText(norm);
 
   if (!result.amount || isNaN(result.amount)) {
     return {
@@ -239,7 +273,7 @@ export function parseTransactionTextLocal(text, financialState) {
   }
 
   // 4. Perfeccionar descripción
-  let descRaw = text.replace(amountRegex, '')
+  let descRaw = text.replace(AMOUNT_REGEX, '')
     .replace(installmentsRegex, '')
     .replace(interestRegex, '')
     .replace(/\b(gaste|pague|recibi|gane|preste|abone|ingreso|gasto|comprando|compre|con la|con mi|en mi)\b/gi, '')
@@ -353,7 +387,7 @@ ESTRUCTURA DE RESPUESTA REQUERIDA (JSON):
     const responseText = await callGeminiAPI(apiKey, [{ parts: [{ text: prompt }] }], {
       responseMimeType: "application/json",
       temperature: 0.1
-    });
+    }, 10000, GEMINI_FAST_MODELS);
 
     if (responseText) {
       const resultObj = JSON.parse(responseText);
