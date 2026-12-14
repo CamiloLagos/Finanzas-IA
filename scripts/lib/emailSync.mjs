@@ -219,11 +219,18 @@ export function formatCOP(value) {
 /**
  * Construye el resumen (HTML de Telegram) de los movimientos agregados, respetando el límite de 4096 caracteres.
  */
-export function buildTelegramSummary(added, newBalance, skippedCount = 0) {
+export function buildTelegramSummary(added, newBalance, skippedCount = 0, budgetAlerts = []) {
   const header =
     `📩 <b>FinAI — Sincronización diaria de correos</b>\n` +
     `Se registraron <b>${added.length}</b> movimiento(s) nuevo(s):\n\n`;
+  const alertsBlock = Array.isArray(budgetAlerts) && budgetAlerts.length > 0
+    ? `\n\n⚠️ <b>Alertas de presupuesto:</b>\n` + budgetAlerts.map(a => {
+        const icon = a.status === 'exceeded' ? '🔴' : '🟡';
+        return `${icon} ${escapeHtml(a.category)}: ${a.percent}% (${escapeHtml(formatCOP(a.spent))} / ${escapeHtml(formatCOP(a.limit))})`;
+      }).join('\n')
+    : '';
   const footer =
+    alertsBlock +
     (skippedCount > 0 ? `\n\n⏭️ Omitidos: ${skippedCount}` : '') +
     `\n\n💰 <b>Saldo disponible:</b> ${escapeHtml(formatCOP(newBalance))}`;
 

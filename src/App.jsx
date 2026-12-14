@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { LayoutDashboard, CreditCard, ArrowLeftRight, Settings as SettingsIcon, Sparkles, Send, Home, TrendingUp } from 'lucide-react';
+import { LayoutDashboard, CreditCard, ArrowLeftRight, Settings as SettingsIcon, Sparkles, Send, Home, TrendingUp, BarChart3 } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import DebtsManager from './components/DebtsManager';
 import Transactions from './components/Transactions';
@@ -8,6 +8,7 @@ import IntegrationPanel from './components/IntegrationPanel';
 import Settings from './components/Settings';
 import Commitments from './components/Commitments';
 import Forecast from './components/Forecast';
+import Insights from './components/Insights';
 import { loadStateFromApi, saveStateToApi, getCurrentUser } from './services/apiSync';
 import { calculateInstallmentPayment, getLocalDateISO } from './utils/financialMath';
 import {
@@ -43,6 +44,8 @@ export default function App() {
   const [housingProjects, setHousingProjects] = useState([]);
   const [annualPayments, setAnnualPayments] = useState([]);
   const [forecastSettings, setForecastSettings] = useState({ payDays: [15, 30] });
+  const [categoryBudgets, setCategoryBudgets] = useState({});
+  const [investments, setInvestments] = useState([]);
   
   // Settings / Keys
   const [geminiApiKey, setGeminiApiKey] = useState('');
@@ -81,6 +84,8 @@ export default function App() {
     const localHousing = localStorage.getItem('fin_housing_projects');
     const localAnnual = localStorage.getItem('fin_annual_payments');
     const localForecast = localStorage.getItem('fin_forecast_settings');
+    const localBudgets = localStorage.getItem('fin_category_budgets');
+    const localInvestments = localStorage.getItem('fin_investments');
     
     // Borrar secretos que versiones anteriores dejaban en el navegador (clave de Cosmos, token del bot)
     LEGACY_SECRET_KEYS.forEach(k => localStorage.removeItem(k));
@@ -96,6 +101,8 @@ export default function App() {
     if (localHousing) setHousingProjects(JSON.parse(localHousing));
     if (localAnnual) setAnnualPayments(JSON.parse(localAnnual));
     if (localForecast) setForecastSettings(JSON.parse(localForecast));
+    if (localBudgets) setCategoryBudgets(JSON.parse(localBudgets));
+    if (localInvestments) setInvestments(JSON.parse(localInvestments));
     
     const localRecurringBills = localStorage.getItem('fin_recurring_bills');
     if (localRecurringBills) {
@@ -138,6 +145,8 @@ export default function App() {
       setHousingProjects(result.state.housingProjects || []);
       setAnnualPayments(result.state.annualPayments || []);
       if (result.state.forecastSettings) setForecastSettings(result.state.forecastSettings);
+      setCategoryBudgets(result.state.categoryBudgets || {});
+      setInvestments(result.state.investments || []);
       setCloudReady(true);
       setSyncStatus({ status: 'synced', message: 'Datos sincronizados con la nube.', lastSyncedAt: new Date().toISOString() });
     } else if (result.error === 'no_found') {
@@ -208,7 +217,9 @@ export default function App() {
   useEffect(() => {
     if (!initialLoadDone) return;
     localStorage.setItem('fin_forecast_settings', JSON.stringify(forecastSettings));
-  }, [forecastSettings, initialLoadDone]);
+    localStorage.setItem('fin_category_budgets', JSON.stringify(categoryBudgets));
+    localStorage.setItem('fin_investments', JSON.stringify(investments));
+  }, [forecastSettings, categoryBudgets, investments, initialLoadDone]);
 
   const markSynced = () => setSyncStatus({
     status: 'synced',
@@ -236,7 +247,9 @@ export default function App() {
         recurringBills,
         housingProjects: fin.housingProjects || [],
         annualPayments: fin.annualPayments || [],
-        forecastSettings
+        forecastSettings,
+        categoryBudgets,
+        investments
       });
       try {
         const res = await saveStateToApi(buildPayload(financialRef.current), {
@@ -281,7 +294,7 @@ export default function App() {
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, housingProjects, annualPayments, forecastSettings, initialLoadDone, cloudReady]);
+  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, housingProjects, annualPayments, forecastSettings, categoryBudgets, investments, initialLoadDone, cloudReady]);
 
   // DEMO DATA SEEDER
   const loadDemoData = () => {
@@ -669,7 +682,9 @@ export default function App() {
     recurringBills,
     housingProjects,
     annualPayments,
-    forecastSettings
+    forecastSettings,
+    categoryBudgets,
+    investments
   };
 
   return (
@@ -704,6 +719,12 @@ export default function App() {
             onClick={() => setActiveTab('forecast')}
           >
             <TrendingUp size={15} /> Pronóstico
+          </button>
+          <button 
+            className={`nav-btn ${activeTab === 'insights' ? 'active' : ''}`}
+            onClick={() => setActiveTab('insights')}
+          >
+            <BarChart3 size={15} /> Análisis
           </button>
           <button 
             className={`nav-btn ${activeTab === 'transactions' ? 'active' : ''}`}
@@ -764,6 +785,8 @@ export default function App() {
             recurringBills={recurringBills}
             housingProjects={housingProjects}
             annualPayments={annualPayments}
+            investments={investments}
+            categoryBudgets={categoryBudgets}
             onPayHousing={handlePayHousing}
             onPayAnnual={handlePayAnnual}
           />
@@ -816,6 +839,16 @@ export default function App() {
             onPatchLoan={handlePatchVehicleLoan}
             onPatchBill={handlePatchRecurringBill}
             onSaveForecastSettings={setForecastSettings}
+          />
+        )}
+
+        {activeTab === 'insights' && (
+          <Insights
+            financialState={financialState}
+            categoryBudgets={categoryBudgets}
+            onSaveCategoryBudgets={setCategoryBudgets}
+            investments={investments}
+            onSaveInvestments={setInvestments}
           />
         )}
 

@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadStateFromCosmos, saveStateToCosmos } from '../src/services/cosmosSync.js';
 import { sendTelegramMessage } from '../src/services/telegramBot.js';
+import { detectBudgetAlerts } from '../src/utils/insights.js';
 import { applyBatch, buildTelegramFailure, buildTelegramSummary } from './lib/emailSync.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -111,8 +112,9 @@ async function runApply(cosmos, candidates, syncRunId) {
 
     const saved = await saveStateToCosmos(cosmos.endpoint, cosmos.key, cosmos.userId, state, { etag: loaded.etag });
     if (saved.success) {
-      const telegramSent = await sendTelegram(buildTelegramSummary(added, state.balance, skipped.length));
-      return { mode: 'apply', syncRunId, added, skipped, savedToCosmos: true, telegramSent, newBalance: state.balance, attempts: attempt };
+      const budgetAlerts = detectBudgetAlerts(loaded.state, state);
+      const telegramSent = await sendTelegram(buildTelegramSummary(added, state.balance, skipped.length, budgetAlerts));
+      return { mode: 'apply', syncRunId, added, skipped, budgetAlerts, savedToCosmos: true, telegramSent, newBalance: state.balance, attempts: attempt };
     }
 
     if (!saved.conflict || attempt === MAX_RETRIES) {

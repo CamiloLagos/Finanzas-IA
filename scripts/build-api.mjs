@@ -16,6 +16,7 @@ const SHARED_FILES = [
   'src/utils/transactionEngine.js',
   'src/utils/commitments.js',
   'src/utils/forecast.js',
+  'src/utils/insights.js',
   'src/services/aiParser.js',
   'src/services/cosmosSync.js'
 ];

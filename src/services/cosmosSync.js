@@ -46,6 +46,8 @@ export async function saveStateToCosmos(endpoint, key, userId, state, options = 
       housingProjects: state.housingProjects || [],
       annualPayments: state.annualPayments || [],
       forecastSettings: state.forecastSettings || null,
+      categoryBudgets: state.categoryBudgets || {},
+      investments: state.investments || [],
       updatedAt: new Date().toISOString()
     };
 
@@ -105,7 +107,9 @@ export async function loadStateFromCosmos(endpoint, key, userId) {
           recurringBills: resource.recurringBills || [],
           housingProjects: resource.housingProjects || [],
           annualPayments: resource.annualPayments || [],
-          forecastSettings: resource.forecastSettings || null
+          forecastSettings: resource.forecastSettings || null,
+          categoryBudgets: resource.categoryBudgets || {},
+          investments: resource.investments || []
         }
       };
     } else {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Wallet, CreditCard, TrendingUp, TrendingDown, DollarSign, Landmark, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
 import { calculateInstallmentPayment, getLocalDateISO } from '../utils/financialMath';
 import { summarizeHousingProject } from '../utils/commitments';
+import { summarizeInvestments, evaluateCategoryBudgets } from '../utils/insights';
 
 export default function Dashboard({ 
   transactions, 
@@ -16,6 +17,8 @@ export default function Dashboard({
   recurringBills = [],
   housingProjects = [],
   annualPayments = [],
+  investments = [],
+  categoryBudgets = {},
   onPayHousing,
   onPayAnnual
 }) {
@@ -80,8 +83,10 @@ export default function Dashboard({
   const friendsToPay = friends.filter(f => f.type === 'por_pagar').reduce((acc, f) => acc + f.balance, 0);
   const netFriendsBalance = friendsToReceive - friendsToPay;
 
-  // El patrimonio neto es global y acumulativo (no mensual)
-  const netAssetValue = balance - activeCardsDebt - totalVehicleDebt + netFriendsBalance;
+  // El patrimonio neto es global y acumulativo (incluye inversiones si hay registradas)
+  const investmentsTotal = summarizeInvestments(investments).total;
+  const netAssetValue = balance + investmentsTotal - activeCardsDebt - totalVehicleDebt + netFriendsBalance;
+  const budgetAlerts = evaluateCategoryBudgets(transactions, categoryBudgets, selectedMonth).alerts;
 
   // 4. DISTRIBUCIÓN DE GASTOS DEL MES SELECCIONADO POR CATEGORÍA
   const expensesByCategory = {};
@@ -396,6 +401,31 @@ export default function Dashboard({
         </div>
       </section>
 
+      {/* Aviso discreto si algún presupuesto mensual cruzó el 80% */}
+      {budgetAlerts.length > 0 && (
+        <div
+          className="glass-card"
+          style={{
+            marginBottom: '20px',
+            padding: '12px 18px',
+            borderLeft: '3px solid var(--color-orange)',
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: '10px',
+            fontSize: '13px'
+          }}
+        >
+          <AlertCircle size={16} color="var(--color-orange)" />
+          <strong style={{ color: 'var(--text-main)' }}>Presupuestos en alerta:</strong>
+          {budgetAlerts.map(a => (
+            <span key={a.category} className={`badge ${a.status === 'exceeded' ? 'badge-expense' : 'badge-payment'}`}>
+              {a.category} {a.percent}%
+            </span>
+          ))}
+        </div>
+      )}
+
       {/* 4 Summary Stat Cards (Contexto del Mes Seleccionado) */}
       <div className="summary-grid">
         <div className="glass-card stat-card">
@@ -411,7 +441,11 @@ export default function Dashboard({
             </div>
             <div className="stat-footer">
               <DollarSign size={14} />
-              <span>Balance Global Acumulado</span>
+              <span>
+                {investmentsTotal > 0
+                  ? `Incluye ${formatMoney(investmentsTotal)} en inversiones`
+                  : 'Balance Global Acumulado'}
+              </span>
             </div>
           </div>
         </div>

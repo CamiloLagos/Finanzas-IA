@@ -9,8 +9,8 @@ import { getConfig } from '../lib/config.js';
 import { getClientPrincipal, hasRole } from '../lib/auth.js';
 import { createStateStore } from '../lib/stateStore.js';
 
-const STATE_KEYS = ['balance', 'transactions', 'cards', 'vehicleLoans', 'friends', 'fixedSalary', 'recurringBills', 'housingProjects', 'annualPayments', 'forecastSettings'];
-const ARRAY_KEYS = ['transactions', 'cards', 'vehicleLoans', 'friends', 'recurringBills', 'housingProjects', 'annualPayments'];
+const STATE_KEYS = ['balance', 'transactions', 'cards', 'vehicleLoans', 'friends', 'fixedSalary', 'recurringBills', 'housingProjects', 'annualPayments', 'forecastSettings', 'categoryBudgets', 'investments'];
+const ARRAY_KEYS = ['transactions', 'cards', 'vehicleLoans', 'friends', 'recurringBills', 'housingProjects', 'annualPayments', 'investments'];
 
 function json(status, body) {
   return { status, jsonBody: body, headers: { 'Cache-Control': 'no-store' } };
