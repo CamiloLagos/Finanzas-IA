@@ -130,6 +130,23 @@ describe('applyBatch', () => {
     applyBatch(s, [valid()], batchOpts);
     expect(s).toEqual(snapshot);
   });
+
+  it('normaliza y conserva los items opcionales de factura/pedido', () => {
+    const res = applyBatch(state(), [valid({
+      sourceEmailId: 'msg-with-items',
+      items: [
+        { name: '  Shampoo   Anticaida  ', qty: 2, price: '30.000' },
+        { name: '', qty: 1, price: 1000 },
+        'Protector Solar'
+      ]
+    })], batchOpts);
+
+    expect(res.added).toHaveLength(1);
+    expect(res.state.transactions[0].items).toEqual([
+      { name: 'Shampoo Anticaida', qty: 2, price: 30000 },
+      { name: 'Protector Solar', qty: 1, price: 0 }
+    ]);
+  });
 });
 
 describe('mensajes de Telegram', () => {

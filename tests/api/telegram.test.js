@@ -142,4 +142,77 @@ describe('todayInTimeZone', () => {
   it('usa la fecha de Bogotá aunque en UTC ya sea el día siguiente', () => {
     expect(todayInTimeZone('America/Bogota', NOW)).toBe('2026-12-11');
   });
+
+  it('abono con cesantías a la cuota inicial: no toca el saldo y responde con el avance', async () => {
+    const store = makeStore({
+      ...baseState(),
+      housingProjects: [{ id: 'h1', name: 'Apto Prueba', downPaymentTotal: 60000000, paidAmount: 10000000 }]
+    });
+    const parse = vi.fn(async () => ({
+      success: true, type: 'housing_payment', amount: 6000000, category: 'Vivienda',
+      description: 'Cesantías', targetName: 'Apto Prueba', fundingSource: 'external', replyMessage: 'Listo'
+    }));
+    const d = deps(store, { parse });
+    const out = await handleTelegramUpdate(update('abono de cesantías 6 millones'), d);
+
+    expect(out.action).toBe('registered');
+    expect(store.state.balance).toBe(500000);
+    expect(store.state.housingProjects[0].paidAmount).toBe(16000000);
+    expect(d.reply.mock.calls[0][1]).toContain('26.7% de la cuota inicial');
+  });
+
+  it('pago anual por el bot corre el vencimiento; sin proyecto de vivienda explica qué hacer', async () => {
+    const store = makeStore({
+      ...baseState(),
+      annualPayments: [{ id: 'a1', name: 'SOAT', category: 'Transporte', amount: 900000, dueDate: '2027-01-10', frequencyMonths: 12 }]
+    });
+    const parse = vi.fn(async () => ({
+      success: true, type: 'expense', amount: 950000, category: 'Otros', description: 'SOAT', annualPaymentName: 'SOAT'
+    }));
+    const d = deps(store, { parse });
+    await handleTelegramUpdate(update('pagué el soat 950 mil'), d);
+    expect(store.state.annualPayments[0].dueDate).toBe('2028-01-10');
+    expect(d.reply.mock.calls[0][1]).toContain('Próximo vencimiento de SOAT: 2028-01-10');
+
+    const noHouse = makeStore(baseState());
+    const d2 = deps(noHouse, { parse: vi.fn(async () => ({ success: true, type: 'housing_payment', amount: 1000 })) });
+    const out = await handleTelegramUpdate(update('pagué la cuota del apto', CHAT, 2002), d2);
+    expect(out).toMatchObject({ action: 'rejected', reason: 'no_housing_project' });
+    expect(d2.reply.mock.calls[0][1]).toContain('Casa y Anuales');
+  });
+
+  it('/saldo muestra la cuota inicial y los pagos anuales cercanos', async () => {
+    const store = makeStore({
+      ...baseState(),
+      housingProjects: [{ id: 'h1', name: 'Apto Prueba', downPaymentTotal: 60000000, paidAmount: 15000000 }],
+      annualPayments: [{ id: 'a1', name: 'SOAT', amount: 900000, dueDate: '2027-01-10' }, { id: 'a2', name: 'Predial', amount: 1, dueDate: '2027-09-01' }]
+    });
+    const d = deps(store);
+    await handleTelegramUpdate(update('/saldo'), d);
+    const text = d.reply.mock.calls[0][1];
+    expect(text).toContain('Apto Prueba');
+    expect(text).toContain('25.0% de la cuota inicial');
+    expect(text).toContain('SOAT');
+    expect(text).toContain('vence en 30 días');
+    expect(text).not.toContain('Predial');
+  });
+
+  it('/pronostico dice qué pagar con la próxima nómina sin registrar nada', async () => {
+    const store = makeStore({
+      ...baseState(),
+      balance: 0,
+      fixedSalary: 4000000,
+      forecastSettings: { payDays: [15, 30] },
+      annualPayments: [{ id: 'a1', name: 'SOAT', amount: 540000, dueDate: '2026-12-10' }]
+    });
+    const d = deps(store);
+    const out = await handleTelegramUpdate(update('/pronostico'), d);
+    expect(out.action).toBe('forecast');
+    const text = d.reply.mock.calls[0][1];
+    expect(text).toContain('Vencido hoy');
+    expect(text).toContain('nómina del 2026-12-15');
+    expect(text).toContain('SOAT');
+    expect(text).toContain('Puedes gastar con tarjetas');
+    expect(store.save).not.toHaveBeenCalled();
+  });
 });

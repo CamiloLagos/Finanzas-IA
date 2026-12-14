@@ -42,7 +42,10 @@ export async function loadStateFromApi() {
         vehicleLoans: data.state.vehicleLoans || [],
         friends: data.state.friends || [],
         fixedSalary: data.state.fixedSalary || 0,
-        recurringBills: data.state.recurringBills || []
+        recurringBills: data.state.recurringBills || [],
+        housingProjects: data.state.housingProjects || [],
+        annualPayments: data.state.annualPayments || [],
+        forecastSettings: data.state.forecastSettings || null
       }
     };
   } catch (error) {

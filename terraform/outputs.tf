@@ -25,3 +25,9 @@ output "telegram_webhook_secret" {
   description = "Secreto del webhook de Telegram (lo usa scripts/telegram-webhook.mjs)"
   sensitive   = true
 }
+
+output "widget_token" {
+  value       = random_password.widget_token.result
+  description = "Token secreto para autenticar el widget de iPhone en /api/widget"
+  sensitive   = true
+}

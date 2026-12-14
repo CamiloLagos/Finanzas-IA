@@ -47,3 +47,4 @@ terraform.rc
 
 # Agent Teamwork internal state
 .agents/
+backups/

@@ -18,6 +18,7 @@ export function getConfig(env = process.env) {
     telegramBotToken: (env.TELEGRAM_BOT_TOKEN || '').trim(),
     telegramWebhookSecret: (env.TELEGRAM_WEBHOOK_SECRET || '').trim(),
     allowedChatIds,
-    geminiApiKey: (env.GEMINI_API_KEY || '').trim()
+    geminiApiKey: (env.GEMINI_API_KEY || '').trim(),
+    widgetToken: (env.WIDGET_TOKEN || '').trim()
   };
 }

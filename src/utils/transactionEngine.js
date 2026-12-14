@@ -5,7 +5,7 @@
  * Todas las funciones son puras: reciben un estado financiero y devuelven uno nuevo,
  * sin mutar la entrada. Así la app y el script aplican exactamente la misma lógica.
  *
- * Estado esperado: { balance, transactions, cards, vehicleLoans, friends }
+ * Estado esperado: { balance, transactions, cards, vehicleLoans, friends, housingProjects, annualPayments }
  */
 
 import {
@@ -16,6 +16,7 @@ import {
   normalizeText,
   parseColombianAmount
 } from './financialMath.js';
+import { findByName, nextDueDate } from './commitments.js';
 
 export const TRANSACTION_TYPES = Object.freeze([
   'expense',
@@ -25,7 +26,8 @@ export const TRANSACTION_TYPES = Object.freeze([
   'friend_lend',
   'friend_borrow',
   'friend_payback',
-  'friend_receive_payback'
+  'friend_receive_payback',
+  'housing_payment'
 ]);
 
 export const DEFAULT_NEW_CARD = Object.freeze({
@@ -108,8 +110,30 @@ function normalizeState(state = {}) {
     transactions: state.transactions || [],
     cards: state.cards || [],
     vehicleLoans: state.vehicleLoans || [],
-    friends: state.friends || []
+    friends: state.friends || [],
+    housingProjects: state.housingProjects || [],
+    annualPayments: state.annualPayments || []
   };
+}
+
+/**
+ * Resuelve el proyecto de vivienda de un pago: por nombre o, si solo hay uno, ese.
+ */
+function resolveHousingIndex(housingProjects, targetName) {
+  const byName = findByName(housingProjects, targetName);
+  if (byName !== -1) return byName;
+  return housingProjects.length === 1 ? 0 : -1;
+}
+
+/**
+ * Resuelve el pago anual (SOAT, predial...) al que corresponde un gasto, por id o por nombre.
+ */
+function resolveAnnualIndex(annualPayments, tx) {
+  if (tx.annualPaymentId) {
+    const byId = annualPayments.findIndex(p => p && p.id === tx.annualPaymentId);
+    if (byId !== -1) return byId;
+  }
+  return tx.annualPaymentName ? findByName(annualPayments, tx.annualPaymentName) : -1;
 }
 
 /**
@@ -166,11 +190,11 @@ export function applyTransaction(state, rawTx, options = {}) {
   const originalDate = tx.originalDate || tx.date || getLocalDateISO(referenceDate);
   const txId = tx.id || generateId();
 
-  if (!createMissingTarget && tx.type !== 'expense' && tx.type !== 'income' && !targetName) {
+  if (!createMissingTarget && tx.type !== 'expense' && tx.type !== 'income' && tx.type !== 'housing_payment' && !targetName) {
     return { ok: false, reason: 'missing_target', state: current };
   }
 
-  let { balance, cards, vehicleLoans, friends } = current;
+  let { balance, cards, vehicleLoans, friends, housingProjects, annualPayments } = current;
   let resolvedTargetName = targetName;
   let finalDate = originalDate;
   const extra = {};
@@ -289,6 +313,24 @@ export function applyTransaction(state, rawTx, options = {}) {
       break;
     }
 
+    case 'housing_payment': {
+      // Abono a la cuota inicial del proyecto de vivienda. Si se paga con cesantías, subsidio u
+      // otro dinero que no está en la cuenta (fundingSource 'external'), no toca el saldo.
+      const index = resolveHousingIndex(housingProjects, targetName);
+      if (index === -1) {
+        return { ok: false, reason: housingProjects.length === 0 ? 'no_housing_project' : 'unknown_target', state: current };
+      }
+      resolvedTargetName = housingProjects[index].name;
+      const external = tx.fundingSource === 'external';
+      extra.fundingSource = external ? 'external' : 'balance';
+      if (!external) balance -= amount;
+      housingProjects = housingProjects.map((p, i) => i !== index ? p : {
+        ...p,
+        paidAmount: roundMoney((Number(p.paidAmount) || 0) + amount)
+      });
+      break;
+    }
+
     case 'friend_lend':
     case 'friend_borrow': {
       const debtType = tx.type === 'friend_lend' ? 'por_cobrar' : 'por_pagar';
@@ -303,13 +345,32 @@ export function applyTransaction(state, rawTx, options = {}) {
     }
   }
 
+  // Gasto de un pago anual (SOAT, predial...): marca la fecha de pago y corre el vencimiento
+  // al siguiente ciclo, guardando los valores previos para poder revertir.
+  let annualCategory = null;
+  if (tx.type === 'expense') {
+    const annualIndex = resolveAnnualIndex(annualPayments, tx);
+    if (annualIndex !== -1) {
+      const item = annualPayments[annualIndex];
+      extra.annualPaymentId = item.id;
+      extra.previousDueDate = item.dueDate || '';
+      extra.previousLastPaidDate = item.lastPaidDate || '';
+      annualCategory = item.category || null;
+      annualPayments = annualPayments.map((p, i) => i !== annualIndex ? p : {
+        ...p,
+        lastPaidDate: originalDate,
+        dueDate: nextDueDate(p.dueDate, originalDate, p.frequencyMonths)
+      });
+    }
+  }
+  const defaultCategory = tx.type === 'income' ? 'Ingresos' : tx.type === 'housing_payment' ? 'Vivienda' : 'Otros';
   const transaction = {
     ...tx,
     ...extra,
     id: txId,
     type: tx.type,
     amount,
-    category: tx.category || (tx.type === 'income' ? 'Ingresos' : 'Otros'),
+    category: (tx.category && !(annualCategory && tx.category === 'Otros')) ? tx.category : (annualCategory || defaultCategory),
     description: tx.description || defaultDescription,
     originalDate,
     date: finalDate,
@@ -320,6 +381,7 @@ export function applyTransaction(state, rawTx, options = {}) {
   if (!PAYMENT_TYPES.has(tx.type)) {
     delete transaction.principalAmount;
   }
+  delete transaction.annualPaymentName;
 
   return {
     ok: true,
@@ -330,6 +392,8 @@ export function applyTransaction(state, rawTx, options = {}) {
       cards,
       vehicleLoans,
       friends,
+      housingProjects,
+      annualPayments,
       transactions: [transaction, ...current.transactions]
     }
   };
@@ -352,7 +416,7 @@ export function revertTransaction(state, id) {
   const principal = tx.principalAmount !== undefined && tx.principalAmount !== null
     ? Number(tx.principalAmount) || 0
     : amount;
-  let { balance, cards, vehicleLoans, friends } = current;
+  let { balance, cards, vehicleLoans, friends, housingProjects, annualPayments } = current;
 
   const adjustDebt = (list, delta, clampAtZero = false) => list.map(item => {
     if (!isSameName(item.name, target)) return item;
@@ -415,6 +479,25 @@ export function revertTransaction(state, id) {
       balance -= amount;
       friends = adjustDebt(friends, principal);
       break;
+    case 'housing_payment': {
+      if (tx.fundingSource !== 'external') balance += amount;
+      const index = findByName(housingProjects, target);
+      if (index !== -1) {
+        housingProjects = housingProjects.map((p, i) => i !== index ? p : {
+          ...p,
+          paidAmount: roundMoney(Math.max(0, (Number(p.paidAmount) || 0) - amount))
+        });
+      }
+      break;
+    }
+  }
+
+  if (tx.type === 'expense' && tx.annualPaymentId) {
+    annualPayments = annualPayments.map(p => p.id !== tx.annualPaymentId ? p : {
+      ...p,
+      dueDate: tx.previousDueDate !== undefined ? tx.previousDueDate : p.dueDate,
+      lastPaidDate: tx.previousLastPaidDate !== undefined ? tx.previousLastPaidDate : p.lastPaidDate
+    });
   }
 
   return {
@@ -426,6 +509,8 @@ export function revertTransaction(state, id) {
       cards,
       vehicleLoans,
       friends,
+      housingProjects,
+      annualPayments,
       transactions: current.transactions.filter(t => t.id !== id)
     }
   };

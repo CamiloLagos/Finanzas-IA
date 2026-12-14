@@ -14,6 +14,8 @@ const DEST = path.join(ROOT, 'api', 'src', 'shared');
 const SHARED_FILES = [
   'src/utils/financialMath.js',
   'src/utils/transactionEngine.js',
+  'src/utils/commitments.js',
+  'src/utils/forecast.js',
   'src/services/aiParser.js',
   'src/services/cosmosSync.js'
 ];
@@ -29,7 +31,12 @@ const problems = [];
 for (const rel of SHARED_FILES) {
   const source = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   const header = `// ⚠️ ARCHIVO GENERADO por scripts/build-api.mjs desde ${rel}. No editar aquí.\n`;
-  fs.writeFileSync(path.join(DEST, path.basename(rel)), header + source);
+  // En shared/ todos los módulos quedan en la misma carpeta: '../utils/x.js' pasa a './x.js'.
+  const flattened = source.replace(
+    /(^\s*import\s[^'"]*['"])\.{1,2}\/(?:[^'"]*\/)?([^'"/]+\.js)(['"])/gm,
+    '$1./$2$3'
+  );
+  fs.writeFileSync(path.join(DEST, path.basename(rel)), header + flattened);
 
   // Toda importación debe resolverse dentro de shared/ o ser un paquete instalado en api/.
   for (const [, spec] of source.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)) {

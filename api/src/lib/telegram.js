@@ -4,6 +4,8 @@
  */
 import { applyTransaction } from '../shared/transactionEngine.js';
 import { parseLocalDate } from '../shared/financialMath.js';
+import { summarizeHousingProject, summarizeAnnualPayments, findByName } from '../shared/commitments.js';
+import { buildForecast } from '../shared/forecast.js';
 
 export const MAX_SAVE_ATTEMPTS = 3;
 export const GEMINI_TIMEOUT_MS = 25000;
@@ -73,9 +75,13 @@ const HELP_TEXT =
   `• "Gasté 15000 en un almuerzo"\n` +
   `• "Ingreso de 800000 por mi trabajo"\n` +
   `• "Compré zapatos por 120000 con la Visa a 3 cuotas"\n` +
-  `• "Le presté 30000 a Juan"\n\n` +
+  `• "Le presté 30000 a Juan"\n` +
+  `• "Pagué la cuota del apartamento, 1.5 millones"\n` +
+  `• "Abono de cesantías a la cuota inicial, 6 millones"\n` +
+  `• "Pagué el SOAT, 950 mil"\n\n` +
   `Comandos:\n` +
-  `/saldo — saldo disponible y deudas de tarjetas\n` +
+  `/saldo — saldo, tarjetas, cuota inicial y próximos pagos anuales\n` +
+  `/pronostico — qué pagar con la próxima nómina y cuánto puedes gastar con tarjetas\n` +
   `/ayuda — este mensaje`;
 
 const FAILED_PARSE_TEXT =
@@ -84,13 +90,52 @@ const FAILED_PARSE_TEXT =
   `• "gasto 12000 en bus"\n` +
   `• "le presté 40000 a Juan"`;
 
-function buildBalanceText(state) {
+const REJECTION_TEXT = {
+  no_housing_project: 'Aún no tienes un proyecto de vivienda creado. Créalo en la app, pestaña «Casa y Anuales».',
+  unknown_target: 'No encontré la tarjeta, crédito o proyecto que mencionas. Revisa el nombre o créalo primero en la app.',
+  missing_target: 'Me falta saber a qué tarjeta, crédito o persona corresponde.',
+  invalid_amount: 'No entendí el monto.',
+  invalid_type: 'No entendí qué tipo de movimiento es.'
+};
+
+function housingLine(project, referenceDate) {
+  const s = summarizeHousingProject(project, referenceDate);
+  return `🏠 <b>${escapeHtml(project.name)}:</b> ${s.progress.toFixed(1)}% de la cuota inicial · ` +
+    `faltan ${escapeHtml(formatCOP(s.pending))}`;
+}
+
+function annualLine(item) {
+  const when = item.daysUntilDue < 0
+    ? `vencido hace ${-item.daysUntilDue} días`
+    : item.daysUntilDue === 0 ? 'vence hoy' : `vence en ${item.daysUntilDue} días`;
+  return `• ${escapeHtml(item.name)}: ${escapeHtml(formatCOP(item.amount))} (${when})`;
+}
+
+function buildBalanceText(state, referenceDate = new Date()) {
   const cards = (state?.cards || []).filter(c => (Number(c.balance) || 0) > 0);
   const cardLines = cards.map(c => `• ${escapeHtml(c.name)}: ${escapeHtml(formatCOP(c.balance))}`);
+  const housing = (state?.housingProjects || []).map(p => housingLine(p, referenceDate));
+  const annual = summarizeAnnualPayments(state?.annualPayments || [], referenceDate);
+  const annualDue = [...annual.overdue, ...annual.upcoming].map(annualLine);
   return (
     `💰 <b>Saldo disponible:</b> ${escapeHtml(formatCOP(state?.balance))}` +
-    (cardLines.length ? `\n\n💳 <b>Deuda en tarjetas:</b>\n${cardLines.join('\n')}` : '')
+    (cardLines.length ? `\n\n💳 <b>Deuda en tarjetas:</b>\n${cardLines.join('\n')}` : '') +
+    (housing.length ? `\n\n${housing.join('\n')}` : '') +
+    (annualDue.length ? `\n\n📅 <b>Pagos anuales cercanos:</b>\n${annualDue.join('\n')}` : '')
   );
+}
+
+/** Línea extra tras registrar un abono a la vivienda o un pago anual. */
+function buildFollowUp(transaction, state, referenceDate) {
+  if (transaction.type === 'housing_payment') {
+    const idx = findByName(state.housingProjects || [], transaction.targetName);
+    return idx === -1 ? '' : `\n\n${housingLine(state.housingProjects[idx], referenceDate)}`;
+  }
+  if (transaction.annualPaymentId) {
+    const item = (state.annualPayments || []).find(p => p.id === transaction.annualPaymentId);
+    return item?.dueDate ? `\n\n📅 Próximo vencimiento de ${escapeHtml(item.name)}: ${escapeHtml(item.dueDate)}` : '';
+  }
+  return '';
 }
 
 /**
@@ -105,6 +150,28 @@ function buildBalanceText(state) {
  * @param {() => Date} [deps.now]
  * @returns {Promise<{ action: string, [k: string]: any }>}
  */
+export function buildForecastText(state, referenceDate = new Date()) {
+  const forecast = buildForecast(state || {}, { referenceDate });
+  const nextPay = forecast.plan.find(w => w.income > 0);
+  const lines = [`📈 <b>Pronóstico</b> (hasta ${escapeHtml(forecast.horizonEnd)})`];
+  if (forecast.overdueTotal > 0) lines.push(`⚠️ Vencido hoy: <b>${escapeHtml(formatCOP(forecast.overdueTotal))}</b>`);
+  if (nextPay) {
+    lines.push('', `💵 <b>Con la nómina del ${escapeHtml(nextPay.date)}</b> (${escapeHtml(formatCOP(nextPay.income))}):`);
+    nextPay.payments.forEach(p => lines.push(`• ${escapeHtml(p.label)}: ${escapeHtml(formatCOP(p.amount))}${p.partial ? ' (abono)' : ''}`));
+    if (nextPay.unpaid.length) lines.push(`Queda pendiente: ${escapeHtml(formatCOP(nextPay.unpaid.reduce((s, u) => s + u.amount, 0)))}`);
+  }
+  const nextCards = forecast.events.filter(e => e.kind === 'card_next' && !e.overdue).slice(0, 4);
+  if (nextCards.length) {
+    lines.push('', '💳 <b>Próximos extractos (estimado):</b>');
+    nextCards.forEach(e => lines.push(`• ${escapeHtml(e.target)}: ${escapeHtml(formatCOP(e.amount))} el ${escapeHtml(e.dueDate)}`));
+  }
+  lines.push('', `🛒 Puedes gastar con tarjetas este ciclo: <b>${escapeHtml(formatCOP(forecast.spendingCapacity))}</b>`);
+  if (forecast.recommendations.length) {
+    lines.push('', '💡 ' + escapeHtml(forecast.recommendations[0].text));
+  }
+  return lines.join('\n');
+}
+
 export async function handleTelegramUpdate(update, deps) {
   const { config, store, reply, parse, now = () => new Date() } = deps;
   const message = update?.message;
@@ -130,8 +197,18 @@ export async function handleTelegramUpdate(update, deps) {
 
   if (command === '/saldo') {
     const loaded = await store.load();
-    await reply(chatId, loaded.found ? buildBalanceText(loaded.state) : 'Aún no hay datos guardados en FinAI.');
+    const todayDate = parseLocalDate(todayInTimeZone(config.timeZone, now())) || now();
+    await reply(chatId, loaded.found ? buildBalanceText(loaded.state, todayDate) : 'Aún no hay datos guardados en FinAI.');
     return { action: 'balance' };
+  }
+
+  if (['/pronostico', '/pronóstico', '/plan'].includes(command)) {
+    const loaded = await store.load();
+    const todayDate = parseLocalDate(todayInTimeZone(config.timeZone, now())) || now();
+    await reply(chatId, loaded.found
+      ? buildForecastText(loaded.state, todayDate)
+      : 'Aún no hay datos guardados en FinAI.');
+    return { action: 'forecast' };
   }
 
   const today = todayInTimeZone(config.timeZone, now());
@@ -165,6 +242,8 @@ export async function handleTelegramUpdate(update, deps) {
         targetName: parsed.targetName || '',
         installments: parsed.installments || 1,
         interestRate: parsed.interestRate || 0,
+        ...(parsed.annualPaymentName ? { annualPaymentName: parsed.annualPaymentName } : {}),
+        ...(parsed.fundingSource === 'external' ? { fundingSource: 'external' } : {}),
         source: 'telegram',
         sourceTelegramUpdateId: update.update_id,
         registeredBy: String(message.from?.first_name || message.from?.username || '')
@@ -173,16 +252,18 @@ export async function handleTelegramUpdate(update, deps) {
     );
 
     if (!result.ok) {
-      await reply(chatId, `❌ No pude registrar el movimiento (${escapeHtml(result.reason)}).`);
+      await reply(chatId, `❌ No pude registrar el movimiento: ${escapeHtml(REJECTION_TEXT[result.reason] || result.reason)}`);
       return { action: 'rejected', reason: result.reason };
     }
 
     const saved = await store.save(result.state, loaded.etag);
     if (saved.success) {
       const confirmation = parsed.replyMessage ? escapeHtml(parsed.replyMessage) : '✅ Movimiento registrado.';
+      const referenceDate = parseLocalDate(today) || now();
       await reply(chatId,
         `🤖 <b>Aura AI:</b>\n\n${confirmation}\n\n` +
-        `💰 <b>Saldo disponible:</b> ${escapeHtml(formatCOP(result.state.balance))}`);
+        `💰 <b>Saldo disponible:</b> ${escapeHtml(formatCOP(result.state.balance))}` +
+        buildFollowUp(result.transaction, result.state, referenceDate));
       return { action: 'registered', transactionId: result.transaction.id, attempts: attempt };
     }
     if (!saved.conflict) {

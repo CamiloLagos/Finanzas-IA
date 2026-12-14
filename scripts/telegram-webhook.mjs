@@ -83,7 +83,8 @@ async function main() {
     });
     await callTelegram(token, 'setMyCommands', {
       commands: [
-        { command: 'saldo', description: 'Saldo disponible y deudas de tarjetas' },
+        { command: 'saldo', description: 'Saldo, tarjetas, cuota inicial y pagos anuales' },
+        { command: 'pronostico', description: 'Qué pagar con la nómina y cuánto gastar con tarjetas' },
         { command: 'ayuda', description: 'Cómo registrar movimientos' }
       ]
     });

@@ -7,6 +7,11 @@
       "allowedRoles": ["anonymous"]
     },
     {
+      "route": "/api/widget",
+      "methods": ["GET"],
+      "allowedRoles": ["anonymous"]
+    },
+    {
       "route": "/.auth/login/twitter",
       "statusCode": 404
     },
@@ -25,6 +30,18 @@
     {
       "route": "/acceso-denegado.html",
       "allowedRoles": ["anonymous", "authenticated"]
+    },
+    {
+      "route": "/manifest.webmanifest",
+      "allowedRoles": ["anonymous", "authenticated", "familia"]
+    },
+    {
+      "route": "/icons/*",
+      "allowedRoles": ["anonymous", "authenticated", "familia"]
+    },
+    {
+      "route": "/sw.js",
+      "allowedRoles": ["anonymous", "authenticated", "familia"]
     },
     {
       "route": "/api/*",
@@ -46,7 +63,7 @@
   },
   "navigationFallback": {
     "rewrite": "/index.html",
-    "exclude": ["/assets/*", "/api/*", "/*.{png,svg,ico,json,html}"]
+    "exclude": ["/assets/*", "/api/*", "/icons/*", "/sw.js", "/*.webmanifest", "/*.{png,svg,ico,json,html}"]
   },
   "platform": {
     "apiRuntime": "node:20"

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Wallet, CreditCard, TrendingUp, TrendingDown, DollarSign, Landmark, CheckCircle2, AlertCircle, Calendar } from 'lucide-react';
-import { calculateInstallmentPayment } from '../utils/financialMath';
+import { calculateInstallmentPayment, getLocalDateISO } from '../utils/financialMath';
+import { summarizeHousingProject } from '../utils/commitments';
 
 export default function Dashboard({ 
   transactions, 
@@ -12,7 +13,11 @@ export default function Dashboard({
   onAddTransaction,
   onProcessMonthlyBilling, // Propiedades necesarias para pagar desde el checklist
   onPayVehicleLoan,
-  recurringBills = []
+  recurringBills = [],
+  housingProjects = [],
+  annualPayments = [],
+  onPayHousing,
+  onPayAnnual
 }) {
   
   // Format money helper
@@ -87,14 +92,14 @@ export default function Dashboard({
     });
 
   const categoryColors = {
-    'Alimentación': '#00f2fe',
-    'Transporte': '#f59e0b',
-    'Entretenimiento': '#9d4edd',
-    'Servicios': '#3b82f6',
-    'Compras': '#e100ff',
-    'Salud': '#ef4444',
-    'Educación': '#10b981',
-    'Otros': '#6b7280'
+    'Alimentación': '#d4a853',
+    'Transporte': '#6b9bd2',
+    'Entretenimiento': '#a78bfa',
+    'Servicios': '#4ea8a8',
+    'Compras': '#d99b38',
+    'Salud': '#e05d5d',
+    'Educación': '#2fb380',
+    'Otros': '#6e7f94'
   };
 
   const categoryData = Object.keys(expensesByCategory).map(cat => ({
@@ -288,6 +293,48 @@ export default function Dashboard({
       });
     });
 
+    // E. Cuota inicial del proyecto de vivienda
+    housingProjects.forEach(project => {
+      const summary = summarizeHousingProject(project);
+      if (summary.pending <= 0 || summary.monthlyInstallment <= 0 || !onPayHousing) return;
+      const isPaid = monthlyTransactions.some(t => t.type === 'housing_payment' && t.targetName === project.name);
+      const amount = Math.min(summary.monthlyInstallment, summary.pending);
+      const day = String(Math.min(project.paymentDay || 5, 28)).padStart(2, '0');
+      list.push({
+        id: `housing-${project.id}`,
+        name: `Cuota inicial: ${project.name}`,
+        amount,
+        type: 'housing_payment',
+        isPaid,
+        action: () => {
+          if (window.confirm(`¿Registrar el abono de ${formatMoney(amount)} a la cuota inicial de ${project.name}? Se descontará de tu saldo disponible.`)) {
+            onPayHousing({ projectName: project.name, amount, fundingSource: 'balance', date: `${selectedMonth}-${day}` });
+          }
+        }
+      });
+    });
+
+    // F. Pagos anuales (SOAT, impuestos, seguros) que vencen este mes, o vencidos si es el mes actual
+    const isCurrentMonth = selectedMonth === getLocalDateISO().slice(0, 7);
+    annualPayments.forEach(item => {
+      const paidThisMonth = (item.lastPaidDate || '').startsWith(selectedMonth);
+      const dueThisMonth = (item.dueDate || '').startsWith(selectedMonth);
+      const overdue = isCurrentMonth && item.dueDate && item.dueDate < `${selectedMonth}-01`;
+      if (!paidThisMonth && !dueThisMonth && !overdue) return;
+      list.push({
+        id: `annual-${item.id}`,
+        name: `${item.name}${overdue && !paidThisMonth ? ' (vencido)' : ''}`,
+        amount: Number(item.amount) || 0,
+        type: 'expense',
+        isPaid: paidThisMonth,
+        action: () => {
+          if (onPayAnnual && window.confirm(`¿Registrar el pago de ${item.name} por ${formatMoney(item.amount)}? Se descontará de tu saldo y el vencimiento pasará al siguiente ciclo.`)) {
+            onPayAnnual({ item, amount: Number(item.amount) || 0, cardName: '', date: isCurrentMonth ? getLocalDateISO() : item.dueDate });
+          }
+        }
+      });
+    });
+
     return list;
   };
 
@@ -309,25 +356,45 @@ export default function Dashboard({
   return (
     <div style={{ animation: 'slideIn 0.3s cubic-bezier(0.4, 0, 0.2, 1)' }}>
       
-      {/* 0. SELECTOR DE MES Y AÑO A NIVEL GLOBAL */}
-      <div className="flex-between" style={{ marginBottom: '25px', background: 'rgba(255,255,255,0.02)', padding: '12px 20px', borderRadius: '12px', border: '1px solid var(--card-border)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <Calendar size={20} color="var(--color-teal)" />
-          <h2 style={{ fontSize: '18px' }}>Periodo de Consulta</h2>
+      {/* 0. HERO DE SALDO Y PERIODO */}
+      <section className="ledger-hero" aria-label="Resumen de liquidez">
+        <div className="ledger-hero-main">
+          <span className="ledger-hero-label">Saldo disponible actual</span>
+          <div className="ledger-hero-amount" style={{ color: balance >= 0 ? 'var(--text-main)' : 'var(--color-red)' }}>
+            {formatMoney(balance)}
+          </div>
+          <div className="ledger-hero-meta">
+            <span>
+              Proyección fin de mes:{' '}
+              <strong style={{ color: projectedEndBalance >= 0 ? 'var(--color-green)' : 'var(--color-red)' }}>
+                {formatMoney(projectedEndBalance)}
+              </strong>
+            </span>
+            {pendingObligationsCount > 0 && (
+              <span>
+                Pendientes ({pendingObligationsCount}):{' '}
+                <strong style={{ color: 'var(--color-orange)' }}>{formatMoney(pendingObligationsAmount)}</strong>
+              </span>
+            )}
+          </div>
         </div>
-        <select 
-          className="form-control" 
-          style={{ width: '220px', fontSize: '14px', fontWeight: '600', borderColor: 'var(--color-teal)' }}
-          value={selectedMonth}
-          onChange={(e) => setSelectedMonth(e.target.value)}
-        >
-          {monthsList.map((m, idx) => (
-            <option key={idx} value={m}>
-              {formatMonthName(m)}
-            </option>
-          ))}
-        </select>
-      </div>
+        <div className="ledger-hero-controls">
+          <Calendar size={16} color="var(--color-teal)" />
+          <select
+            className="form-control"
+            aria-label="Seleccionar mes"
+            style={{ width: '190px', fontSize: '13.5px', fontWeight: '500' }}
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+          >
+            {monthsList.map((m, idx) => (
+              <option key={idx} value={m}>
+                {formatMonthName(m)}
+              </option>
+            ))}
+          </select>
+        </div>
+      </section>
 
       {/* 4 Summary Stat Cards (Contexto del Mes Seleccionado) */}
       <div className="summary-grid">

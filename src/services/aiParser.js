@@ -1,4 +1,6 @@
 // Servicio de procesamiento de lenguaje natural para transacciones financieras en español (Con soporte de compras diferidas)
+import { findAnnualPaymentByText } from '../utils/commitments.js';
+import { buildForecast, forecastToText } from '../utils/forecast.js';
 
 /**
  * Normaliza y limpia texto en español
@@ -197,8 +199,25 @@ export function parseTransactionTextLocal(text, financialState) {
     }
   }
 
+  // Proyecto de vivienda: por nombre, o por palabras clave si solo hay un proyecto.
+  // "casa" sola no basta (p. ej. "mercado para la casa"): debe ir con "cuota".
+  const housingProjects = financialState?.housingProjects || [];
+  const housingKeyword = /\b(cuota inicial|apartamento|apto|constructora|vivienda|separacion)\b/.test(norm) ||
+    /\bcuota de (la|mi) casa\b/.test(norm);
+  const payKeyword = /\b(pague|pago|abono|abone|abonar|cuota|consigne|transferi|cesantias|subsidio)\b/.test(norm);
+  const foundHousing = housingProjects.find(p => p?.name && norm.includes(normalizeText(p.name))) ||
+    (housingProjects.length === 1 && housingKeyword ? housingProjects[0] : null);
+  const externalFunds = /\b(cesantias|subsidio|prima)\b/.test(norm);
+  const annualIndex = findAnnualPaymentByText(financialState?.annualPayments || [], norm);
+
   // Determinar Tipo de Operación
-  if (norm.includes('pague') || norm.includes('abono') || norm.includes('abonar') || norm.includes('pago')) {
+  if (foundHousing && !foundCard && (payKeyword || housingKeyword)) {
+    result.type = 'housing_payment';
+    result.targetName = foundHousing.name;
+    result.category = 'Vivienda';
+    result.description = `Abono cuota inicial: ${foundHousing.name}${externalFunds ? ' (fondos externos)' : ''}`;
+    if (externalFunds) result.fundingSource = 'external';
+  } else if (norm.includes('pague') || norm.includes('abono') || norm.includes('abonar') || norm.includes('pago')) {
     if (foundCard) {
       result.type = 'card_payment';
       result.targetName = foundCard.name;
@@ -282,6 +301,16 @@ export function parseTransactionTextLocal(text, financialState) {
     result.description = descRaw.charAt(0).toUpperCase() + descRaw.slice(1);
   }
 
+  // Descripción y categoría fijas para abonos de vivienda y pagos anuales (SOAT, predial...)
+  if (result.type === 'housing_payment') {
+    result.description = `Abono cuota inicial: ${foundHousing.name}${externalFunds ? ' (fondos externos)' : ''}`;
+  } else if (result.type === 'expense' && annualIndex !== -1) {
+    const annual = financialState.annualPayments[annualIndex];
+    result.annualPaymentName = annual.name;
+    result.category = annual.category || result.category;
+    result.description = `Pago ${annual.name}`;
+  }
+
   result.success = true;
 
   const formatMoney = (val) => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(val);
@@ -320,6 +349,13 @@ export function parseTransactionTextLocal(text, financialState) {
     case 'friend_receive_payback':
       result.replyMessage = `🤑 ¡Genial! Registrado pago de ${formattedAmount} que te debía ${result.targetName}. Tu cuenta por cobrar se redujo.`;
       break;
+    case 'housing_payment':
+      result.replyMessage = `🏠 Registrado abono de ${formattedAmount} a la cuota inicial de ${result.targetName}` +
+        (result.fundingSource === 'external' ? ' (con fondos externos: no se descuenta de tu saldo).' : '.');
+      break;
+  }
+  if (result.annualPaymentName) {
+    result.replyMessage = `📅 Registrado el pago de ${result.annualPaymentName} por ${formattedAmount}. Moví su vencimiento al siguiente ciclo.`;
   }
 
   return result;
@@ -336,6 +372,8 @@ export async function parseTransactionTextGemini(text, apiKey, financialState) {
   const cardsList = (financialState?.cards || []).map(c => `- ${c.name} (Límite: ${c.limit}, Deuda actual: ${c.balance})`).join('\n');
   const vehiclesList = (financialState?.vehicleLoans || []).map(v => `- ${v.name} (Saldo pendiente: ${v.balance}, Cuota: ${v.monthlyPayment})`).join('\n');
   const friendsList = (financialState?.friends || []).map(f => `- ${f.name} (Tipo: ${f.type === 'por_cobrar' ? 'Me debe' : 'Le debo'}, Saldo: ${f.balance})`).join('\n');
+  const housingList = (financialState?.housingProjects || []).map(p => `- ${p.name} (Cuota inicial: ${p.downPaymentTotal}, Pagado: ${p.paidAmount}, Cuota mensual: ${p.monthlyInstallment})`).join('\n');
+  const annualList = (financialState?.annualPayments || []).map(p => `- ${p.name} (Valor aprox.: ${p.amount}, Vence: ${p.dueDate})`).join('\n');
   const currentBalance = financialState?.balance || 0;
 
   const prompt = `Actúa como un procesador y extractor de transacciones financieras personales en español de alta precisión.
@@ -351,8 +389,12 @@ ${cardsList || 'Ninguna tarjeta configurada.'}
 ${vehiclesList || 'Ningún crédito de vehículo configurado.'}
 - Deudas con amigos/conocidos:
 ${friendsList || 'Ninguna deuda con amigos configurada.'}
+- Proyectos de vivienda (cuota inicial con constructora):
+${housingList || 'Ningún proyecto de vivienda configurado.'}
+- Pagos anuales registrados (SOAT, impuestos, seguros...):
+${annualList || 'Ningún pago anual configurado.'}
 
-Categorías válidas de gastos: "Alimentación", "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Otros".
+Categorías válidas de gastos: "Alimentación", "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Vivienda", "Otros".
 
 Tipos de operación válidos:
 - "expense": Un gasto común (se resta del saldo disponible, a menos que sea con tarjeta de crédito, en cuyo caso aumenta el saldo utilizado de la tarjeta).
@@ -363,21 +405,26 @@ Tipos de operación válidos:
 - "friend_borrow": Un amigo le presta dinero al usuario.
 - "friend_payback": El usuario le devuelve dinero a un amigo.
 - "friend_receive_payback": Un amigo le devuelve dinero al usuario.
+- "housing_payment": El usuario abona o paga la cuota inicial de su proyecto de vivienda (cuota del apartamento/casa a la constructora). Solo si existe un proyecto de vivienda configurado.
 
 INSTRUCCIONES EXTRA:
 1. Si el usuario menciona una tarjeta de crédito o a un amigo, asócialo al nombre registrado. Si no existe, pon el nombre sugerido en "targetName".
 2. Si la compra es con tarjeta de crédito y especifica diferir a cuotas (ej: "a 12 cuotas", "a 6 meses"), extrae el número de cuotas en "installments" y la tasa de interés mensual (si la menciona, ej: "interés del 2.1%") en "interestRate".
 3. Si el texto no representa una transacción, pon "success": false.
+3b. Para "housing_payment" pon en "targetName" el nombre exacto del proyecto. Si el dinero sale de cesantías, subsidio, prima u otra fuente que no es su cuenta, pon "fundingSource": "external"; si no, "balance".
+3c. Si es un gasto que corresponde a uno de los pagos anuales registrados (ej: "pagué el SOAT"), usa type "expense" y pon su nombre exacto en "annualPaymentName"; si no, deja "annualPaymentName" vacío.
 4. Devuelve una respuesta JSON estrictamente con la estructura indicada abajo, sin añadir texto externo.
 
 ESTRUCTURA DE RESPUESTA REQUERIDA (JSON):
 {
   "success": true,
-  "type": "expense" | "income" | "card_payment" | "loan_payment" | "friend_lend" | "friend_borrow" | "friend_payback" | "friend_receive_payback",
+  "type": "expense" | "income" | "card_payment" | "loan_payment" | "friend_lend" | "friend_borrow" | "friend_payback" | "friend_receive_payback" | "housing_payment",
   "amount": number,
   "category": "NombreCategoria",
   "description": "concepto claro y corto",
-  "targetName": "Nombre exacto de la tarjeta de crédito, crédito de vehículo o amigo (si aplica)",
+  "targetName": "Nombre exacto de la tarjeta de crédito, crédito de vehículo, amigo o proyecto de vivienda (si aplica)",
+  "fundingSource": "balance" | "external" (solo para housing_payment),
+  "annualPaymentName": "Nombre exacto del pago anual (si aplica) o vacío",
   "installments": number (por defecto 1),
   "interestRate": number (tasa mensual %, ej: 2.1. Por defecto 0),
   "replyMessage": "Un mensaje corto de confirmación súper amigable y dinámico en español, comentando el efecto financiero y cuotas si aplica."
@@ -417,6 +464,12 @@ export async function getFinancialAdvisorResponse(chatHistory, apiKey, financial
   const friendsList = (financialState?.friends || []).map(f => `- Con ${f.name}: Tipo "${f.type === 'por_cobrar' ? 'Él me debe' : 'Yo le debo'}", Saldo de ${f.balance}`).join('\n');
   const transactionsList = (financialState?.transactions || []).slice(0, 30).map(t => `- [${t.date}] [${t.type}] ${t.category}: $${t.amount} (${t.description}) ${t.installments > 1 ? `(A ${t.installments} cuotas)` : ''}`).join('\n');
   const currentBalance = financialState?.balance || 0;
+  let forecastText = 'No disponible.';
+  try {
+    forecastText = forecastToText(buildForecast(financialState || {}), { maxEvents: 20 });
+  } catch (err) {
+    console.warn('No se pudo calcular el pronóstico para el asesor:', err);
+  }
 
   const systemInstructions = `Actúa como Aura, una asesora financiera inteligente, experta en finanzas personales, reducción de deudas y optimización del dinero en español.
 Tu tono es motivador, profesional, claro y empático.
@@ -429,14 +482,21 @@ ${cardsList || 'Ninguna tarjeta configurada.'}
 ${vehiclesList || 'Ningún crédito de vehículo configurado.'}
 - Préstamos con Amigos/Terceros:
 ${friendsList || 'Ningún préstamo configurado.'}
+- Proyecto de Vivienda (cuota inicial con constructora):
+${(financialState?.housingProjects || []).map(p => `- ${p.name}: Cuota inicial ${p.downPaymentTotal}, Pagado ${p.paidAmount}, Cuota mensual ${p.monthlyInstallment}, Última cuota ${p.endDate || 'sin fecha'}, Valor inmueble ${p.propertyValue}`).join('\n') || 'Ninguno.'}
+- Pagos Anuales (SOAT, impuestos, seguros):
+${(financialState?.annualPayments || []).map(p => `- ${p.name}: ${p.amount} cada ${p.frequencyMonths || 12} meses, próximo vencimiento ${p.dueDate}`).join('\n') || 'Ninguno.'}
 - Últimos 30 Movimientos Registrados:
 ${transactionsList || 'Sin transacciones recientes.'}
+- Pronóstico de pagos calculado por la app (extractos según fecha de corte, cuotas, servicios y nómina quincenal):
+${forecastText}
 
 INSTRUCCIONES DE RESPUESTA:
 1. Responde a la pregunta del usuario analizando con detalle y precisión matemática su estado financiero.
 2. Da consejos accionables de cómo optimizar su saldo, ahorrar, pagar menos intereses, amortizar créditos o cobrar deudas.
 3. Si el usuario te pregunta sobre sus compras diferidas a cuotas, explícale la cuota mensual aproximada y el efecto de los intereses (utilizando el interés mensual de cada tarjeta si existe).
-4. Mantén las respuestas fluidas, claras y bien estructuradas en markdown, sin ser excesivamente largas.`;
+4. Si pregunta qué pagar, cuánto puede gastar con tarjetas o qué hacer con el salario, básate en el pronóstico de arriba: no inventes otras fechas ni montos, y prioriza lo vencido (mora, reporte a centrales, SOAT) antes que abonos extra.
+5. Mantén las respuestas fluidas, claras y bien estructuradas en markdown, sin ser excesivamente largas.`;
 
   try {
     const apiContents = [

@@ -9,7 +9,8 @@ import { getConfig } from '../lib/config.js';
 import { getClientPrincipal, hasRole } from '../lib/auth.js';
 import { createStateStore } from '../lib/stateStore.js';
 
-const STATE_KEYS = ['balance', 'transactions', 'cards', 'vehicleLoans', 'friends', 'fixedSalary', 'recurringBills'];
+const STATE_KEYS = ['balance', 'transactions', 'cards', 'vehicleLoans', 'friends', 'fixedSalary', 'recurringBills', 'housingProjects', 'annualPayments', 'forecastSettings'];
+const ARRAY_KEYS = ['transactions', 'cards', 'vehicleLoans', 'friends', 'recurringBills', 'housingProjects', 'annualPayments'];
 
 function json(status, body) {
   return { status, jsonBody: body, headers: { 'Cache-Control': 'no-store' } };
@@ -17,7 +18,7 @@ function json(status, body) {
 
 function isValidState(state) {
   return !!state && typeof state === 'object' && !Array.isArray(state) &&
-    ['transactions', 'cards', 'vehicleLoans', 'friends'].every(k => state[k] === undefined || Array.isArray(state[k]));
+    ARRAY_KEYS.every(k => state[k] === undefined || Array.isArray(state[k]));
 }
 
 app.http('state', {

@@ -42,6 +42,7 @@ resource "azurerm_static_web_app" "static_web_app" {
     TELEGRAM_WEBHOOK_SECRET   = random_password.telegram_webhook_secret.result
     TELEGRAM_ALLOWED_CHAT_IDS = var.telegram_allowed_chat_ids
     GEMINI_API_KEY            = var.gemini_api_key
+    WIDGET_TOKEN              = random_password.widget_token.result
   }
 
   tags = var.tags
@@ -50,6 +51,12 @@ resource "azurerm_static_web_app" "static_web_app" {
 # Secreto que Telegram envía en cada llamada al webhook (X-Telegram-Bot-Api-Secret-Token)
 resource "random_password" "telegram_webhook_secret" {
   length  = 48
+  special = false
+}
+
+# Token secreto para el widget de iPhone (GET /api/widget)
+resource "random_password" "widget_token" {
+  length  = 40
   special = false
 }
 

@@ -1,11 +1,13 @@
 import { useState, useEffect, useRef } from 'react';
-import { Wallet, CreditCard, Users, Settings as SettingsIcon, MessageSquare, Bot } from 'lucide-react';
+import { LayoutDashboard, CreditCard, ArrowLeftRight, Settings as SettingsIcon, Sparkles, Send, Home, TrendingUp } from 'lucide-react';
 import Dashboard from './components/Dashboard';
 import DebtsManager from './components/DebtsManager';
 import Transactions from './components/Transactions';
 import AiChat from './components/AiChat';
 import IntegrationPanel from './components/IntegrationPanel';
 import Settings from './components/Settings';
+import Commitments from './components/Commitments';
+import Forecast from './components/Forecast';
 import { loadStateFromApi, saveStateToApi, getCurrentUser } from './services/apiSync';
 import { calculateInstallmentPayment, getLocalDateISO } from './utils/financialMath';
 import {
@@ -15,6 +17,7 @@ import {
   upsertCardInList,
   upsertVehicleLoanInList
 } from './utils/transactionEngine';
+import { buildHousingProject, buildAnnualPayment } from './utils/commitments';
 
 // Claves que versiones anteriores guardaban en el navegador. Los secretos ahora viven solo en la API.
 const LEGACY_SECRET_KEYS = ['fin_cosmos_endpoint', 'fin_cosmos_key', 'fin_cosmos_user_id', 'fin_telegram_token', 'telegram_last_update_id'];
@@ -37,6 +40,9 @@ export default function App() {
   const [friends, setFriends] = useState([]);
   const [fixedSalary, setFixedSalary] = useState(0);
   const [recurringBills, setRecurringBills] = useState([]);
+  const [housingProjects, setHousingProjects] = useState([]);
+  const [annualPayments, setAnnualPayments] = useState([]);
+  const [forecastSettings, setForecastSettings] = useState({ payDays: [15, 30] });
   
   // Settings / Keys
   const [geminiApiKey, setGeminiApiKey] = useState('');
@@ -46,10 +52,10 @@ export default function App() {
 
   // Último estado financiero conocido (incluye cambios aún no renderizados), para que varias
   // transacciones registradas en el mismo ciclo (p. ej. importación masiva) no se pisen entre sí.
-  const financialRef = useRef({ balance: 0, transactions: [], cards: [], vehicleLoans: [], friends: [] });
+  const financialRef = useRef({ balance: 0, transactions: [], cards: [], vehicleLoans: [], friends: [], housingProjects: [], annualPayments: [] });
   useEffect(() => {
-    financialRef.current = { balance, transactions, cards, vehicleLoans, friends };
-  }, [balance, transactions, cards, vehicleLoans, friends]);
+    financialRef.current = { balance, transactions, cards, vehicleLoans, friends, housingProjects, annualPayments };
+  }, [balance, transactions, cards, vehicleLoans, friends, housingProjects, annualPayments]);
 
   const commitFinancialState = (next) => {
     financialRef.current = next;
@@ -58,6 +64,8 @@ export default function App() {
     setCards(next.cards);
     setVehicleLoans(next.vehicleLoans);
     setFriends(next.friends);
+    setHousingProjects(next.housingProjects || []);
+    setAnnualPayments(next.annualPayments || []);
   };
 
   // 1. LOAD STATE FROM LOCALSTORAGE ON MOUNT & AUTO SYNC WITH COSMOS
@@ -70,6 +78,9 @@ export default function App() {
     const localGeminiKey = localStorage.getItem('fin_gemini_key');
     const localChatHistory = localStorage.getItem('fin_chat_history');
     const localFixedSalary = localStorage.getItem('fin_fixed_salary');
+    const localHousing = localStorage.getItem('fin_housing_projects');
+    const localAnnual = localStorage.getItem('fin_annual_payments');
+    const localForecast = localStorage.getItem('fin_forecast_settings');
     
     // Borrar secretos que versiones anteriores dejaban en el navegador (clave de Cosmos, token del bot)
     LEGACY_SECRET_KEYS.forEach(k => localStorage.removeItem(k));
@@ -82,6 +93,9 @@ export default function App() {
     if (localGeminiKey) setGeminiApiKey(localGeminiKey);
     if (localChatHistory) setChatHistory(JSON.parse(localChatHistory));
     if (localFixedSalary) setFixedSalary(parseFloat(localFixedSalary));
+    if (localHousing) setHousingProjects(JSON.parse(localHousing));
+    if (localAnnual) setAnnualPayments(JSON.parse(localAnnual));
+    if (localForecast) setForecastSettings(JSON.parse(localForecast));
     
     const localRecurringBills = localStorage.getItem('fin_recurring_bills');
     if (localRecurringBills) {
@@ -121,6 +135,9 @@ export default function App() {
       setFriends(result.state.friends);
       if (result.state.fixedSalary !== undefined) setFixedSalary(result.state.fixedSalary);
       if (result.state.recurringBills) setRecurringBills(result.state.recurringBills);
+      setHousingProjects(result.state.housingProjects || []);
+      setAnnualPayments(result.state.annualPayments || []);
+      if (result.state.forecastSettings) setForecastSettings(result.state.forecastSettings);
       setCloudReady(true);
       setSyncStatus({ status: 'synced', message: 'Datos sincronizados con la nube.', lastSyncedAt: new Date().toISOString() });
     } else if (result.error === 'no_found') {
@@ -182,6 +199,17 @@ export default function App() {
     localStorage.setItem('fin_recurring_bills', JSON.stringify(recurringBills));
   }, [recurringBills, initialLoadDone]);
 
+  useEffect(() => {
+    if (!initialLoadDone) return;
+    localStorage.setItem('fin_housing_projects', JSON.stringify(housingProjects));
+    localStorage.setItem('fin_annual_payments', JSON.stringify(annualPayments));
+  }, [housingProjects, annualPayments, initialLoadDone]);
+
+  useEffect(() => {
+    if (!initialLoadDone) return;
+    localStorage.setItem('fin_forecast_settings', JSON.stringify(forecastSettings));
+  }, [forecastSettings, initialLoadDone]);
+
   const markSynced = () => setSyncStatus({
     status: 'synced',
     message: 'Todos los cambios están guardados en la nube.',
@@ -205,7 +233,10 @@ export default function App() {
         vehicleLoans: fin.vehicleLoans,
         friends: fin.friends,
         fixedSalary,
-        recurringBills
+        recurringBills,
+        housingProjects: fin.housingProjects || [],
+        annualPayments: fin.annualPayments || [],
+        forecastSettings
       });
       try {
         const res = await saveStateToApi(buildPayload(financialRef.current), {
@@ -250,7 +281,7 @@ export default function App() {
     }, 1200);
 
     return () => clearTimeout(timer);
-  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, initialLoadDone, cloudReady]);
+  }, [balance, transactions, cards, vehicleLoans, friends, fixedSalary, recurringBills, housingProjects, annualPayments, forecastSettings, initialLoadDone, cloudReady]);
 
   // DEMO DATA SEEDER
   const loadDemoData = () => {
@@ -327,6 +358,8 @@ export default function App() {
     setFriends([]);
     setChatHistory([]);
     setRecurringBills([]);
+    setHousingProjects([]);
+    setAnnualPayments([]);
   };
 
   const importData = (importedState) => {
@@ -338,6 +371,8 @@ export default function App() {
     if (importedState.fixedSalary !== undefined) setFixedSalary(importedState.fixedSalary);
     if (importedState.chatHistory) setChatHistory(importedState.chatHistory);
     if (importedState.recurringBills) setRecurringBills(importedState.recurringBills);
+    setHousingProjects(importedState.housingProjects || []);
+    setAnnualPayments(importedState.annualPayments || []);
   };
 
 
@@ -346,9 +381,10 @@ export default function App() {
     const result = applyTransaction(financialRef.current, tx);
     if (!result.ok) {
       console.warn(`Transacción no registrada (${result.reason}):`, tx);
-      return;
+      return result;
     }
     commitFinancialState(result.state);
+    return result;
   };
 
   const handleRemoveTransaction = (id) => {
@@ -385,6 +421,19 @@ export default function App() {
       return res.cards;
     });
     return outcome;
+  };
+
+  // Cambios parciales desde el Pronóstico (extracto, día de pago, servicio cargado a tarjeta).
+  const handlePatchCard = (cardName, patch) => {
+    setCards(prev => prev.map(c => (c.name === cardName ? { ...c, ...patch } : c)));
+  };
+
+  const handlePatchVehicleLoan = (loanName, patch) => {
+    setVehicleLoans(prev => prev.map(v => (v.name === loanName ? { ...v, ...patch } : v)));
+  };
+
+  const handlePatchRecurringBill = (billId, patch) => {
+    setRecurringBills(prev => prev.map(b => (b.id === billId ? { ...b, ...patch } : b)));
   };
 
   const handleRemoveCard = (cardName) => {
@@ -536,6 +585,59 @@ export default function App() {
     });
   };
 
+  // PROYECTO DE VIVIENDA Y PAGOS ANUALES
+  const handleSaveHousingProject = (input) => {
+    const project = buildHousingProject(input);
+    setHousingProjects(prev => prev.some(p => p.id === project.id)
+      ? prev.map(p => p.id === project.id ? { ...p, ...project } : p)
+      : [...prev, project]);
+  };
+
+  const handleRemoveHousingProject = (id) => {
+    setHousingProjects(prev => prev.filter(p => p.id !== id));
+  };
+
+  // Abono a la cuota inicial. fundingSource 'external' = cesantías, subsidio u otro dinero fuera de la cuenta.
+  const handlePayHousing = ({ projectName, amount, fundingSource, description, date }) => {
+    return handleAddTransaction({
+      type: 'housing_payment',
+      amount,
+      category: 'Vivienda',
+      description: description || `Abono cuota inicial: ${projectName}`,
+      date: date || getLocalDateISO(),
+      targetName: projectName,
+      fundingSource: fundingSource === 'external' ? 'external' : 'balance',
+      installments: 1,
+      interestRate: 0
+    });
+  };
+
+  const handleSaveAnnualPayment = (input) => {
+    const item = buildAnnualPayment(input);
+    setAnnualPayments(prev => prev.some(p => p.id === item.id)
+      ? prev.map(p => p.id === item.id ? { ...p, ...item } : p)
+      : [...prev, item]);
+  };
+
+  const handleRemoveAnnualPayment = (id) => {
+    setAnnualPayments(prev => prev.filter(p => p.id !== id));
+  };
+
+  // Paga un compromiso anual: registra el gasto (en efectivo o con tarjeta) y corre el vencimiento.
+  const handlePayAnnual = ({ item, amount, cardName, date }) => {
+    return handleAddTransaction({
+      type: 'expense',
+      amount,
+      category: item.category || 'Otros',
+      description: `Pago ${item.name}`,
+      date: date || getLocalDateISO(),
+      targetName: cardName || '',
+      annualPaymentId: item.id,
+      installments: 1,
+      interestRate: 0
+    });
+  };
+
   // REGISTER PARSED TRANSACTION FROM CHAT/TELEGRAM
   const handleRegisterParsedTransaction = (result) => {
     if (!result || !result.success) return;
@@ -549,7 +651,9 @@ export default function App() {
       date: getLocalDateISO(),
       targetName: result.targetName || '',
       installments: result.installments || 1,
-      interestRate: result.interestRate || 0
+      interestRate: result.interestRate || 0,
+      ...(result.annualPaymentName ? { annualPaymentName: result.annualPaymentName } : {}),
+      ...(result.fundingSource === 'external' ? { fundingSource: 'external' } : {})
     };
 
     handleAddTransaction(tx);
@@ -562,7 +666,10 @@ export default function App() {
     vehicleLoans,
     friends,
     fixedSalary,
-    recurringBills
+    recurringBills,
+    housingProjects,
+    annualPayments,
+    forecastSettings
   };
 
   return (
@@ -570,45 +677,57 @@ export default function App() {
       {/* Cabecera */}
       <header className="app-header">
         <div className="logo-container">
-          <Bot size={28} className="logo-icon" />
+          <span className="logo-mark" aria-hidden="true">F</span>
           <span className="logo-text">FinAI</span>
         </div>
-        <nav className="nav-links">
+        <nav className="nav-links" aria-label="Navegación principal">
           <button 
             className={`nav-btn ${activeTab === 'dashboard' ? 'active' : ''}`}
             onClick={() => setActiveTab('dashboard')}
           >
-            <Wallet size={16} /> Dashboard
+            <LayoutDashboard size={15} /> Resumen
           </button>
           <button 
             className={`nav-btn ${activeTab === 'debts' ? 'active' : ''}`}
             onClick={() => setActiveTab('debts')}
           >
-            <CreditCard size={16} /> Deudas y Créditos
+            <CreditCard size={15} /> Deudas
+          </button>
+          <button 
+            className={`nav-btn ${activeTab === 'commitments' ? 'active' : ''}`}
+            onClick={() => setActiveTab('commitments')}
+          >
+            <Home size={15} /> Compromisos
+          </button>
+          <button 
+            className={`nav-btn ${activeTab === 'forecast' ? 'active' : ''}`}
+            onClick={() => setActiveTab('forecast')}
+          >
+            <TrendingUp size={15} /> Pronóstico
           </button>
           <button 
             className={`nav-btn ${activeTab === 'transactions' ? 'active' : ''}`}
             onClick={() => setActiveTab('transactions')}
           >
-            <Users size={16} /> Movimientos
+            <ArrowLeftRight size={15} /> Movimientos
           </button>
           <button 
             className={`nav-btn ${activeTab === 'chat' ? 'active' : ''}`}
             onClick={() => setActiveTab('chat')}
           >
-            <MessageSquare size={16} /> Asesor Aura IA
+            <Sparkles size={15} /> Aura IA
           </button>
           <button 
             className={`nav-btn ${activeTab === 'integrations' ? 'active' : ''}`}
             onClick={() => setActiveTab('integrations')}
           >
-            <Bot size={16} /> Integración Telegram
+            <Send size={15} /> Telegram
           </button>
           <button 
             className={`nav-btn ${activeTab === 'settings' ? 'active' : ''}`}
             onClick={() => setActiveTab('settings')}
           >
-            <SettingsIcon size={16} /> Ajustes
+            <SettingsIcon size={15} /> Ajustes
           </button>
         </nav>
         <button
@@ -643,6 +762,10 @@ export default function App() {
             onProcessMonthlyBilling={handleProcessMonthlyBilling}
             onPayVehicleLoan={handlePayVehicleLoan}
             recurringBills={recurringBills}
+            housingProjects={housingProjects}
+            annualPayments={annualPayments}
+            onPayHousing={handlePayHousing}
+            onPayAnnual={handlePayAnnual}
           />
         )}
         
@@ -667,6 +790,32 @@ export default function App() {
             financialState={financialState}
             onUpsertCard={handleUpsertCard}
             onUpsertVehicleLoan={handleUpsertVehicleLoan}
+          />
+        )}
+
+        {activeTab === 'commitments' && (
+          <Commitments
+            housingProjects={housingProjects}
+            annualPayments={annualPayments}
+            cards={cards}
+            balance={balance}
+            transactions={transactions}
+            onSaveHousingProject={handleSaveHousingProject}
+            onRemoveHousingProject={handleRemoveHousingProject}
+            onPayHousing={handlePayHousing}
+            onSaveAnnualPayment={handleSaveAnnualPayment}
+            onRemoveAnnualPayment={handleRemoveAnnualPayment}
+            onPayAnnual={handlePayAnnual}
+          />
+        )}
+
+        {activeTab === 'forecast' && (
+          <Forecast
+            financialState={financialState}
+            onPatchCard={handlePatchCard}
+            onPatchLoan={handlePatchVehicleLoan}
+            onPatchBill={handlePatchRecurringBill}
+            onSaveForecastSettings={setForecastSettings}
           />
         )}
 

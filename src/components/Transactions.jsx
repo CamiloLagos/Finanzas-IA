@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw } from 'lucide-react';
+import { Fragment, useState } from 'react';
+import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw, ChevronDown, ChevronUp, Receipt } from 'lucide-react';
 import { parseDocumentWithGemini } from '../services/aiParser';
 import { isDuplicateTransaction, getLocalDateISO } from '../utils/financialMath';
 
@@ -26,6 +26,11 @@ export default function Transactions({
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [filterCategory, setFilterCategory] = useState('all');
+  const [expandedTxIds, setExpandedTxIds] = useState({});
+
+  const toggleExpandTx = (rowKey) => {
+    setExpandedTxIds(prev => ({ ...prev, [rowKey]: !prev[rowKey] }));
+  };
 
   // Scanner state
   const [activeMode, setActiveMode] = useState('manual'); // 'manual' or 'ai_scan'
@@ -199,8 +204,13 @@ export default function Transactions({
 
   // Filtered transactions
   const filteredTransactions = transactions.filter(t => {
-    const matchesSearch = t.description.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                          t.category.toLowerCase().includes(searchTerm.toLowerCase());
+    const q = searchTerm.toLowerCase();
+    const matchesItems = Array.isArray(t.items) && t.items.some(item =>
+      (item?.name || '').toLowerCase().includes(q)
+    );
+    const matchesSearch = t.description.toLowerCase().includes(q) || 
+                          t.category.toLowerCase().includes(q) ||
+                          matchesItems;
     const matchesType = filterType === 'all' || t.type === filterType;
     const matchesCategory = filterCategory === 'all' || t.category === filterCategory;
     
@@ -585,6 +595,7 @@ export default function Transactions({
               <option value="income">Ingreso</option>
               <option value="card_payment">Pago Tarjeta</option>
               <option value="loan_payment">Pago Vehículo</option>
+              <option value="housing_payment">Cuota inicial vivienda</option>
               <option value="friend_lend">Préstamo dado</option>
               <option value="friend_borrow">Deuda recibida</option>
               <option value="friend_payback">Abono deuda</option>
@@ -628,59 +639,127 @@ export default function Transactions({
                 </tr>
               </thead>
               <tbody>
-                {filteredTransactions.map((tx, idx) => (
-                  <tr key={tx.id || idx}>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <Calendar size={14} color="var(--text-muted)" />
-                        {tx.date}
-                      </div>
-                    </td>
-                    <td>
-                      <div style={{ fontWeight: '500' }}>
-                        {tx.description}
-                        {tx.installments > 1 && (
-                          <span style={{ fontSize: '11px', color: 'var(--color-purple)', marginLeft: '8px', fontWeight: 'bold' }}>
-                            ({tx.installments} cuotas {tx.interestRate > 0 ? `@ ${tx.interestRate}%` : ''})
+                {filteredTransactions.map((tx, idx) => {
+                  const rowKey = tx.id || idx;
+                  const items = Array.isArray(tx.items) ? tx.items : [];
+                  const hasItems = items.length > 0;
+                  const isExpanded = Boolean(expandedTxIds[rowKey]);
+                  return (
+                    <Fragment key={rowKey}>
+                      <tr>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <Calendar size={14} color="var(--text-muted)" />
+                            {tx.date}
+                          </div>
+                        </td>
+                        <td>
+                          <div style={{ fontWeight: '500' }}>
+                            {tx.description}
+                            {tx.type === 'housing_payment' && tx.fundingSource === 'external' && (
+                              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '8px' }}>(cesantías / externo: no afecta el saldo)</span>
+                            )}
+                            {tx.installments > 1 && (
+                              <span style={{ fontSize: '11px', color: 'var(--color-purple)', marginLeft: '8px', fontWeight: 'bold' }}>
+                                ({tx.installments} cuotas {tx.interestRate > 0 ? `@ ${tx.interestRate}%` : ''})
+                              </span>
+                            )}
+                          </div>
+                          {hasItems && (
+                            <button
+                              type="button"
+                              onClick={() => toggleExpandTx(rowKey)}
+                              aria-expanded={isExpanded}
+                              style={{
+                                marginTop: '5px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '2px 8px',
+                                fontSize: '11px',
+                                fontWeight: '500',
+                                color: 'var(--color-purple)',
+                                background: 'rgba(139, 92, 246, 0.1)',
+                                border: '1px solid rgba(139, 92, 246, 0.25)',
+                                borderRadius: '999px',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              <Receipt size={11} />
+                              {isExpanded ? 'Ocultar detalle' : `Detalle (${items.length} ${items.length === 1 ? 'ítem' : 'ítems'})`}
+                              {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            </button>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`badge badge-${(tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'income' : (tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_payback' || tx.type === 'housing_payment') ? 'payment' : 'expense'}`}>
+                            {tx.category}
                           </span>
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      <span className={`badge badge-${(tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'income' : (tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_payback') ? 'payment' : 'expense'}`}>
-                        {tx.category}
-                      </span>
-                    </td>
-                    <td>
-                      <div style={{ 
-                        fontWeight: '600', 
-                        display: 'flex', 
-                        alignItems: 'center', 
-                        gap: '4px',
-                        color: (tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'var(--color-green)' : 'var(--color-red)'
-                      }}>
-                        {(tx.type === 'income' || tx.type === 'friend_receive_payback') ? (
-                          <ArrowUpRight size={14} />
-                        ) : (
-                          <ArrowDownRight size={14} />
-                        )}
-                        {formatMoney(tx.amount)}
-                      </div>
-                    </td>
-                    <td>
-                      <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                        {tx.targetName ? `Tarjeta: ${tx.targetName}` : 'Efectivo / Débito'}
-                      </span>
-                    </td>
-                    <td>
-                      <Trash2 
-                        size={15} 
-                        style={{ cursor: 'pointer', color: 'var(--color-red)', opacity: 0.7 }}
-                        onClick={() => onRemoveTransaction(tx.id || idx)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                        </td>
+                        <td>
+                          <div style={{ 
+                            fontWeight: '600', 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '4px',
+                            color: (tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'var(--color-green)' : 'var(--color-red)'
+                          }}>
+                            {(tx.type === 'income' || tx.type === 'friend_receive_payback') ? (
+                              <ArrowUpRight size={14} />
+                            ) : (
+                              <ArrowDownRight size={14} />
+                            )}
+                            {formatMoney(tx.amount)}
+                          </div>
+                        </td>
+                        <td>
+                          <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                            {tx.targetName ? `Tarjeta: ${tx.targetName}` : 'Efectivo / Débito'}
+                          </span>
+                        </td>
+                        <td>
+                          <Trash2 
+                            size={15} 
+                            style={{ cursor: 'pointer', color: 'var(--color-red)', opacity: 0.7 }}
+                            onClick={() => onRemoveTransaction(tx.id || idx)}
+                          />
+                        </td>
+                      </tr>
+                      {hasItems && isExpanded && (
+                        <tr>
+                          <td colSpan={6} style={{ padding: '0 14px 12px 14px', borderTop: 'none' }}>
+                            <div style={{
+                              background: 'rgba(255, 255, 255, 0.03)',
+                              border: '1px solid var(--card-border)',
+                              borderRadius: '10px',
+                              padding: '10px 14px',
+                              fontSize: '12px'
+                            }}>
+                              <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginBottom: '6px', fontWeight: '500' }}>
+                                Productos en factura o pedido
+                              </div>
+                              <div style={{ display: 'grid', gap: '4px' }}>
+                                {items.map((item, i) => (
+                                  <div key={i} className="flex-between" style={{ gap: '12px', padding: '3px 0', borderBottom: i < items.length - 1 ? '1px solid rgba(255,255,255,0.04)' : 'none' }}>
+                                    <span style={{ color: 'var(--text-main)' }}>
+                                      {item.qty && item.qty !== 1 ? <strong style={{ color: 'var(--text-muted)', marginRight: '6px' }}>{item.qty}×</strong> : null}
+                                      {item.name}
+                                    </span>
+                                    {item.price > 0 && (
+                                      <span style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                                        {formatMoney(item.price)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

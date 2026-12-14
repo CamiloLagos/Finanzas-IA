@@ -10,9 +10,37 @@ export const MAX_INSTALLMENTS = 72;
 export const TELEGRAM_MAX_LENGTH = 4096;
 
 const TYPES_REQUIRING_TARGET = new Set(['card_payment', 'loan_payment']);
+const MAX_INVOICE_ITEMS = 30;
+const MAX_ITEM_NAME_LEN = 100;
 
 function isBlank(value) {
   return value === undefined || value === null || value === '';
+}
+
+/**
+ * Normaliza el detalle opcional de productos de una factura/pedido.
+ * Devuelve undefined si no hay ítems válidos para no inflar transacciones simples.
+ */
+export function sanitizeInvoiceItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) return undefined;
+  const clean = [];
+  for (const entry of rawItems) {
+    if (clean.length >= MAX_INVOICE_ITEMS) break;
+    if (typeof entry === 'string') {
+      const name = entry.trim().slice(0, MAX_ITEM_NAME_LEN);
+      if (name) clean.push({ name, qty: 1, price: 0 });
+      continue;
+    }
+    if (!entry || typeof entry !== 'object') continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim().replace(/\s+/g, ' ').slice(0, MAX_ITEM_NAME_LEN) : '';
+    if (!name) continue;
+    const rawQty = Number(entry.qty);
+    const qty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty * 100) / 100 : 1;
+    const parsedPrice = isBlank(entry.price) ? 0 : parseColombianAmount(entry.price);
+    const price = Number.isFinite(parsedPrice) && parsedPrice >= 0 ? Math.round(parsedPrice) : 0;
+    clean.push({ name, qty, price });
+  }
+  return clean.length > 0 ? clean : undefined;
 }
 
 /**
@@ -63,7 +91,8 @@ export function validateCandidate(candidate) {
   }
 
   // El id que traiga el JSON se ignora: siempre se genera uno nuevo para evitar colisiones.
-  const { id: _ignoredId, ...rest } = candidate;
+  const { id: _ignoredId, items: rawItems, ...rest } = candidate;
+  const items = sanitizeInvoiceItems(rawItems);
   return {
     ok: true,
     tx: {
@@ -75,7 +104,8 @@ export function validateCandidate(candidate) {
       targetName,
       installments,
       remainingInstallments,
-      interestRate: parseFloat(candidate.interestRate) || 0
+      interestRate: parseFloat(candidate.interestRate) || 0,
+      ...(items ? { items } : {})
     }
   };
 }
