@@ -22,16 +22,21 @@ function json(status, body) {
 }
 
 function extractToken(request) {
-  const auth = request.headers.get('authorization') || '';
-  if (auth.toLowerCase().startsWith('bearer ')) {
-    return auth.slice(7).trim();
-  }
-  return (
+  // Leer primero encabezados propios y query (Azure Static Web Apps inyecta su propio
+  // encabezado Authorization interno hacia las Functions administradas).
+  const custom = (
     request.headers.get('x-finai-token') ||
     request.headers.get('x-widget-token') ||
     request.query?.get?.('token') ||
     ''
   ).trim();
+  if (custom) return custom;
+
+  const auth = request.headers.get('authorization') || '';
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim();
+  }
+  return '';
 }
 
 async function notifyBudgetAlertsIfAny(config, budgetAlerts) {
