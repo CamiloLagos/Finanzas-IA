@@ -19,6 +19,9 @@ export function getConfig(env = process.env) {
     telegramWebhookSecret: (env.TELEGRAM_WEBHOOK_SECRET || '').trim(),
     allowedChatIds,
     geminiApiKey: (env.GEMINI_API_KEY || '').trim(),
-    widgetToken: (env.WIDGET_TOKEN || '').trim()
+    widgetToken: (env.WIDGET_TOKEN || '').trim(),
+    vapidPublicKey: (env.VAPID_PUBLIC_KEY || '').trim(),
+    vapidPrivateKey: (env.VAPID_PRIVATE_KEY || '').trim(),
+    vapidSubject: (env.VAPID_SUBJECT || 'mailto:camilolagos1234@gmail.com').trim()
   };
 }

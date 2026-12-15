@@ -18,7 +18,8 @@ const SHARED_FILES = [
   'src/utils/forecast.js',
   'src/utils/insights.js',
   'src/services/aiParser.js',
-  'src/services/cosmosSync.js'
+  'src/services/cosmosSync.js',
+  'src/services/pushStore.js'
 ];
 
 const ALLOWED_PACKAGES = new Set(['@azure/cosmos']);

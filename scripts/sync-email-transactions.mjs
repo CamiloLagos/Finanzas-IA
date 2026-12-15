@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { loadStateFromCosmos, saveStateToCosmos } from '../src/services/cosmosSync.js';
 import { sendTelegramMessage } from '../src/services/telegramBot.js';
 import { detectBudgetAlerts } from '../src/utils/insights.js';
-import { applyBatch, buildTelegramFailure, buildTelegramSummary } from './lib/emailSync.mjs';
+import { applyBatch, buildTelegramFailure, buildTelegramSummary, formatCOP } from './lib/emailSync.mjs';
+import { sendWebPushToAll } from './lib/pushSender.mjs';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENV_LOCAL_PATH = path.join(ROOT_DIR, '.env.local');
@@ -114,7 +115,13 @@ async function runApply(cosmos, candidates, syncRunId) {
     if (saved.success) {
       const budgetAlerts = detectBudgetAlerts(loaded.state, state);
       const telegramSent = await sendTelegram(buildTelegramSummary(added, state.balance, skipped.length, budgetAlerts));
-      return { mode: 'apply', syncRunId, added, skipped, budgetAlerts, savedToCosmos: true, telegramSent, newBalance: state.balance, attempts: attempt };
+      const pushTitle = budgetAlerts.length > 0
+        ? `Alerta de presupuesto · ${budgetAlerts[0].category} (${budgetAlerts[0].percent}%)`
+        : `FinAI · ${added.length} movimiento(s) nuevos`;
+      const pushBody = added.slice(0, 2).map(tx => `${tx.description} (${formatCOP(tx.amount)})`).join(' · ') +
+        ` · Saldo: ${formatCOP(state.balance)}`;
+      const pushResult = await sendWebPushToAll({ cosmos, title: pushTitle, body: pushBody, url: '/', tag: 'finai-email-sync' });
+      return { mode: 'apply', syncRunId, added, skipped, budgetAlerts, savedToCosmos: true, telegramSent, pushResult, newBalance: state.balance, attempts: attempt };
     }
 
     if (!saved.conflict || attempt === MAX_RETRIES) {

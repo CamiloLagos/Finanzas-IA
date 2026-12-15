@@ -6,7 +6,8 @@ import {
   detectSubscriptionsAndAntExpenses,
   summarizeInvestments,
   calculateRealNetWorth,
-  buildWeeklyTelegramSummary
+  buildWeeklyTelegramSummary,
+  buildDailyBriefNotification
 } from '../src/utils/insights.js';
 
 describe('simulateDebtPayoff (Avalancha vs Bola de Nieve)', () => {
@@ -147,5 +148,27 @@ describe('buildWeeklyTelegramSummary', () => {
     expect(msg).toContain('Banco de Occidente');
     expect(msg).toContain('Presupuestos en alerta');
     expect(msg).toContain('Alimentación: 90%');
+  });
+});
+
+describe('buildDailyBriefNotification (8 AM Coach)', () => {
+  it('calcula cupo diario, gasto de ayer y tendencia mejorando/empeorando', () => {
+    const res = buildDailyBriefNotification({
+      balance: 2000000,
+      transactions: [
+        { type: 'expense', description: 'Almuerzo', category: 'Alimentación', amount: 45000, date: '2026-12-13' },
+        { type: 'expense', description: 'Semana previa', category: 'Compras', amount: 500000, date: '2026-12-03' }
+      ],
+      vehicleLoans: [],
+      housingProjects: [],
+      annualPayments: [],
+      forecastSettings: { payDays: [15, 30] }
+    }, new Date(2026, 11, 14, 8, 0));
+
+    expect(res.yesterdaySpent).toBe(45000);
+    expect(res.dailyAllowance).toBe(2000000);
+    expect(res.trend).toBe('improving');
+    expect(res.title).toContain('Hoy puedes gastar hasta');
+    expect(res.body).toContain('Vas mejorando');
   });
 });

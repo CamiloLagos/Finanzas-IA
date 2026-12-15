@@ -617,3 +617,105 @@ export function buildWeeklyTelegramSummary(state = {}, referenceDate = new Date(
 
   return lines.join('\n');
 }
+
+/**
+ * Construye la notificación diaria de las 8:00 AM para la PWA (y respaldo Telegram):
+ * cuánto puedes gastar hoy, cuánto gastaste ayer y si vas mejorando o empeorando.
+ */
+export function buildDailyBriefNotification(state = {}, referenceDate = new Date()) {
+  const todayISO = getLocalDateISO(referenceDate);
+  const yearMonth = todayISO.slice(0, 7);
+  const yesterdayDate = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() - 1);
+  const yesterdayISO = getLocalDateISO(yesterdayDate);
+
+  let yesterdaySpent = 0;
+  let last7Total = 0;
+  let prev7Total = 0;
+
+  for (const tx of state.transactions || []) {
+    if (!tx || tx.type !== 'expense' || !tx.date) continue;
+    const amt = Number(tx.amount) || 0;
+    if (tx.date === yesterdayISO) yesterdaySpent += amt;
+    const diff = daysBetweenISO(tx.date, todayISO);
+    if (diff === null || diff < 0) continue;
+    if (diff >= 1 && diff <= 7) last7Total += amt;
+    else if (diff >= 8 && diff <= 14) prev7Total += amt;
+  }
+
+  const payDays = state.forecastSettings?.payDays?.length ? state.forecastSettings.payDays : [15, 30];
+  let daysToNextPay = 15;
+  for (const pd of payDays) {
+    const hit = nextOccurrenceWithinDays(pd, referenceDate, 31);
+    if (hit && hit.daysUntil > 0 && hit.daysUntil < daysToNextPay) {
+      daysToNextPay = hit.daysUntil;
+    }
+  }
+
+  // Obligaciones fijas conocidas antes de la próxima quincena
+  let upcomingFixed = 0;
+  for (const loan of state.vehicleLoans || []) {
+    if (!loan || (Number(loan.balance) || 0) <= 0) continue;
+    if (nextOccurrenceWithinDays(loan.paymentDay || 15, referenceDate, daysToNextPay)) {
+      upcomingFixed += Number(loan.monthlyPayment) || 0;
+    }
+  }
+  for (const project of state.housingProjects || []) {
+    const summary = summarizeHousingProject(project);
+    if (summary.pending <= 0) continue;
+    if (nextOccurrenceWithinDays(project.paymentDay || 5, referenceDate, daysToNextPay)) {
+      upcomingFixed += Math.min(summary.monthlyInstallment, summary.pending);
+    }
+  }
+  for (const annual of state.annualPayments || []) {
+    if (!annual?.dueDate) continue;
+    const diff = daysBetweenISO(todayISO, annual.dueDate);
+    if (diff !== null && diff >= 0 && diff <= daysToNextPay) {
+      upcomingFixed += Number(annual.amount) || 0;
+    }
+  }
+
+  const freeCash = (Number(state.balance) || 0) - upcomingFixed;
+  const dailyAllowance = freeCash > 0 ? Math.round(freeCash / Math.max(1, daysToNextPay)) : 0;
+
+  let trend = 'stable';
+  let deltaPct = 0;
+  let trendPhrase = 'Ritmo de gasto estable esta semana.';
+  if (prev7Total > 0) {
+    deltaPct = Math.round(((last7Total - prev7Total) / prev7Total) * 100);
+    if (deltaPct <= -10) {
+      trend = 'improving';
+      trendPhrase = `Vas mejorando (${deltaPct}% menos gasto que la semana pasada).`;
+    } else if (deltaPct >= 10) {
+      trend = 'worsening';
+      trendPhrase = `Ojo, vas subiendo el gasto (+${deltaPct}% vs. semana pasada).`;
+    }
+  } else if (last7Total === 0) {
+    trend = 'improving';
+    trendPhrase = 'Llevas la semana sin gastos registrados.';
+  }
+
+  const budgets = evaluateCategoryBudgets(state.transactions || [], state.categoryBudgets || {}, yearMonth);
+  const topAlert = budgets.alerts[0]
+    ? ` Alerta: ${budgets.alerts[0].category} va en ${budgets.alerts[0].percent}%.`
+    : '';
+
+  const title = dailyAllowance > 0
+    ? `Hoy puedes gastar hasta ${formatCOP(dailyAllowance)}`
+    : 'Día ajustado: evita gastos hoy';
+
+  const yesterdayPart = yesterdaySpent > 0
+    ? `Ayer gastaste ${formatCOP(yesterdaySpent)}.`
+    : 'Ayer no registraste gastos.';
+
+  const body = `${trendPhrase} ${yesterdayPart} Quedan ${daysToNextPay}d para quincena.${topAlert}`;
+
+  return {
+    title,
+    body,
+    dailyAllowance,
+    yesterdaySpent: Math.round(yesterdaySpent),
+    daysToNextPay,
+    trend,
+    deltaPct
+  };
+}

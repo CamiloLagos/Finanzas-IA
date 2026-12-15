@@ -1,5 +1,16 @@
-import React, { useState } from 'react';
-import { Key, Download, Upload, RefreshCw, Trash2, ShieldAlert, Sparkles, Check, Database, Landmark, PiggyBank } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Key, Download, Upload, RefreshCw, Trash2, ShieldAlert, Sparkles, Check, Database, Landmark, PiggyBank, Bell, BellOff, Send } from 'lucide-react';
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 export default function Settings({
   geminiApiKey,
@@ -30,6 +41,141 @@ export default function Settings({
   // Estados de Salario Fijo
   const [salaryInput, setSalaryInput] = useState(fixedSalary || '');
   const [salarySuccess, setSalarySuccess] = useState(false);
+
+  // Estados de Notificaciones Push (PWA)
+  const [pushState, setPushState] = useState({
+    supported: typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+    serverEnabled: false,
+    publicKey: '',
+    subscribed: false,
+    endpoint: '',
+    devicesCount: 0,
+    busy: false,
+    message: '',
+    error: ''
+  });
+
+  const isIOS = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const isStandalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function inspectPush() {
+      try {
+        const res = await fetch('/api/push', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const data = await res.json();
+        let currentSub = null;
+        if ('serviceWorker' in navigator && 'PushManager' in window) {
+          const reg = await navigator.serviceWorker.ready;
+          currentSub = await reg.pushManager.getSubscription();
+        }
+        if (!cancelled) {
+          setPushState(prev => ({
+            ...prev,
+            serverEnabled: Boolean(data.enabled),
+            publicKey: data.publicKey || '',
+            devicesCount: Number(data.count) || 0,
+            subscribed: Boolean(currentSub),
+            endpoint: currentSub?.endpoint || ''
+          }));
+        }
+      } catch {
+        // Sin API (entorno local sin SWA)
+      }
+    }
+    inspectPush();
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleEnablePush = async () => {
+    setPushState(prev => ({ ...prev, busy: true, message: '', error: '' }));
+    try {
+      if (!pushState.publicKey) {
+        throw new Error('El servidor aún no tiene configuradas las claves de notificaciones.');
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        throw new Error('Permiso de notificaciones denegado. Habilítalo en los ajustes del navegador o iOS.');
+      }
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      const subscription = existing || await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pushState.publicKey)
+      });
+
+      const deviceLabel = isIOS ? 'iPhone PWA' : (navigator.platform || 'Navegador');
+      const res = await fetch('/api/push', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscription: subscription.toJSON(), deviceLabel })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo registrar la suscripción.');
+
+      setPushState(prev => ({
+        ...prev,
+        busy: false,
+        subscribed: true,
+        endpoint: subscription.endpoint,
+        devicesCount: data.count ?? prev.devicesCount,
+        message: 'Notificaciones activadas en este dispositivo.'
+      }));
+    } catch (err) {
+      setPushState(prev => ({ ...prev, busy: false, error: err.message || 'No se pudieron activar las notificaciones.' }));
+    }
+  };
+
+  const handleDisablePush = async () => {
+    setPushState(prev => ({ ...prev, busy: true, message: '', error: '' }));
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      const ep = sub?.endpoint || pushState.endpoint;
+      if (sub) await sub.unsubscribe();
+      if (ep) {
+        await fetch('/api/push', {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: ep })
+        });
+      }
+      setPushState(prev => ({
+        ...prev,
+        busy: false,
+        subscribed: false,
+        endpoint: '',
+        devicesCount: Math.max(0, prev.devicesCount - 1),
+        message: 'Notificaciones desactivadas en este dispositivo.'
+      }));
+    } catch (err) {
+      setPushState(prev => ({ ...prev, busy: false, error: err.message || 'No se pudieron desactivar.' }));
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushState(prev => ({ ...prev, busy: true, message: '', error: '' }));
+    try {
+      const res = await fetch('/api/push', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'test', endpoint: pushState.endpoint || undefined })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'No se pudo enviar la prueba.');
+      setPushState(prev => ({
+        ...prev,
+        busy: false,
+        message: `Notificación de prueba enviada (${data.sent}/${data.total}).`
+      }));
+    } catch (err) {
+      setPushState(prev => ({ ...prev, busy: false, error: err.message || 'Error enviando prueba.' }));
+    }
+  };
 
   const handleSaveKey = (e) => {
     e.preventDefault();
@@ -89,9 +235,79 @@ export default function Settings({
   return (
     <div style={{ animation: 'slideIn 0.3s cubic-bezier(0.4, 0, 0.2, 1)' }} className="dashboard-grid">
       
-      {/* Columna Izquierda: Salario, claves y cuenta en la nube */}
+      {/* Columna Izquierda: Notificaciones, Salario, claves y cuenta en la nube */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
         
+        {/* Notificaciones Push en la PWA */}
+        <div className="glass-card">
+          <h2 style={{ marginBottom: '10px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '18px' }}>
+            <Bell size={19} color="var(--color-teal)" />
+            Alertas en la app (Push)
+          </h2>
+          <p style={{ fontSize: '13px', marginBottom: '14px' }}>
+            Recibe a las <strong>8:00 AM</strong> cuánto puedes gastar ese día y si vas mejorando, además de alertas de presupuesto y resumen semanal.
+          </p>
+
+          {isIOS && !isStandalone ? (
+            <div style={{ padding: '12px 14px', borderRadius: '8px', background: 'rgba(217, 155, 56, 0.1)', border: '1px solid rgba(217, 155, 56, 0.25)', fontSize: '13px', color: 'var(--text-main)' }}>
+              En iPhone, instala FinAI en tu pantalla de inicio (<strong>Compartir → Agregar a pantalla de inicio</strong>) y ábrela desde ese ícono para activar notificaciones.
+            </div>
+          ) : !pushState.supported ? (
+            <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
+              Este navegador no soporta notificaciones Web Push.
+            </p>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+              {!pushState.subscribed ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={pushState.busy || !pushState.serverEnabled}
+                  onClick={handleEnablePush}
+                >
+                  <Bell size={15} />
+                  {pushState.busy ? 'Activando...' : 'Activar notificaciones en este dispositivo'}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={pushState.busy}
+                    onClick={handleTestPush}
+                  >
+                    <Send size={15} /> Enviar notificación de prueba
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={pushState.busy}
+                    onClick={handleDisablePush}
+                  >
+                    <BellOff size={15} /> Desactivar
+                  </button>
+                </>
+              )}
+              {pushState.devicesCount > 0 && (
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                  {pushState.devicesCount} {pushState.devicesCount === 1 ? 'dispositivo conectado' : 'dispositivos conectados'}
+                </span>
+              )}
+            </div>
+          )}
+
+          {pushState.message && (
+            <div style={{ marginTop: '10px', fontSize: '12.5px', color: 'var(--color-green)' }}>
+              {pushState.message}
+            </div>
+          )}
+          {pushState.error && (
+            <div style={{ marginTop: '10px', fontSize: '12.5px', color: 'var(--color-red)' }}>
+              {pushState.error}
+            </div>
+          )}
+        </div>
+
         {/* NUEVO: Configuración de Salario y Presupuesto */}
         <div className="glass-card">
           <h2 style={{ marginBottom: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
