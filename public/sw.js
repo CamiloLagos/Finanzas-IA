@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finai-static-v3';
+const CACHE_NAME = 'finai-static-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());

@@ -701,7 +701,32 @@ export default function App() {
       {/* Cabecera */}
       <header className="app-header">
         <div className="logo-container">
-          <span className="logo-mark" aria-hidden="true">F</span>
+          <svg
+            className="logo-mark-svg"
+            width="32"
+            height="32"
+            viewBox="0 0 512 512"
+            fill="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="hdr-surface" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#1b2633" />
+                <stop offset="100%" stopColor="#0d131a" />
+              </linearGradient>
+              <linearGradient id="hdr-gold" x1="128" y1="112" x2="392" y2="396" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#eed088" />
+                <stop offset="55%" stopColor="#d4a853" />
+                <stop offset="100%" stopColor="#b08230" />
+              </linearGradient>
+            </defs>
+            <rect width="512" height="512" rx="116" fill="url(#hdr-surface)" />
+            <rect x="20" y="20" width="472" height="472" rx="96" stroke="#d4a853" strokeOpacity="0.32" strokeWidth="10" />
+            <path d="M168 132 L224 132 L224 364 L168 386 Z" fill="url(#hdr-gold)" />
+            <path d="M168 132 L364 132 L342 184 L168 184 Z" fill="url(#hdr-gold)" />
+            <path d="M224 234 L328 234 L308 284 L224 284 Z" fill="url(#hdr-gold)" opacity="0.92" />
+            <path d="M352 308 L363 337 L392 348 L363 359 L352 388 L341 359 L312 348 L341 337 Z" fill="#eed088" />
+          </svg>
           <span className="logo-text">FinAI</span>
         </div>
         <nav className="nav-links" aria-label="Navegación principal">
