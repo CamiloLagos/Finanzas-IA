@@ -16,7 +16,7 @@ import {
   normalizeText,
   parseColombianAmount
 } from './financialMath.js';
-import { findByName, nextDueDate } from './commitments.js';
+import { ANNUAL_PAYMENT_PRESETS, findByName, nextDueDate } from './commitments.js';
 
 export const TRANSACTION_TYPES = Object.freeze([
   'expense',
@@ -125,15 +125,54 @@ function resolveHousingIndex(housingProjects, targetName) {
   return housingProjects.length === 1 ? 0 : -1;
 }
 
+function normalizeWords(value) {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function hasWholePhrase(haystack, phrase) {
+  const norm = normalizeWords(phrase);
+  if (!norm || norm.length < 3) return false;
+  const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|\\s)${escaped}(\\s|$)`).test(haystack);
+}
+
 /**
- * Resuelve el pago anual (SOAT, predial...) al que corresponde un gasto, por id o por nombre.
+ * Resuelve el pago anual (SOAT, predial...) al que corresponde un gasto:
+ * primero por id o nombre explícito, y si no viene, por coincidencia inequívoca
+ * en la descripción (p. ej. "Seguros Mundial SOAT" → pago anual "SOAT").
  */
 function resolveAnnualIndex(annualPayments, tx) {
   if (tx.annualPaymentId) {
     const byId = annualPayments.findIndex(p => p && p.id === tx.annualPaymentId);
     if (byId !== -1) return byId;
   }
-  return tx.annualPaymentName ? findByName(annualPayments, tx.annualPaymentName) : -1;
+  if (tx.annualPaymentName) {
+    return findByName(annualPayments, tx.annualPaymentName);
+  }
+  const descNorm = normalizeWords(tx.description || '');
+  if (!descNorm || !Array.isArray(annualPayments) || annualPayments.length === 0) return -1;
+
+  const matches = [];
+  annualPayments.forEach((item, idx) => {
+    if (!item?.name) return;
+    if (hasWholePhrase(descNorm, item.name)) {
+      matches.push(idx);
+      return;
+    }
+    const preset = ANNUAL_PAYMENT_PRESETS.find(pr =>
+      normalizeText(pr.name) === normalizeText(item.name)
+    );
+    if (preset && preset.keywords.some(kw => hasWholePhrase(descNorm, kw))) {
+      matches.push(idx);
+    }
+  });
+
+  return matches.length === 1 ? matches[0] : -1;
 }
 
 /**

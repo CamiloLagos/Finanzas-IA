@@ -268,4 +268,32 @@ describe('upsertCardInList y upsertVehicleLoanInList', () => {
     expect(c2.loan.balance).toBe(31100000);
     expect(c2.loan.interestRate).toBe(14.2);
   });
+
+  it('marca automáticamente un pago anual cuando la descripción del gasto coincide (p. ej. SOAT por correo)', () => {
+    const base = {
+      balance: 1000000,
+      transactions: [],
+      cards: [{ name: 'Visa LifeMiles', balance: 0, cutoffDay: 15, paymentDay: 30, deferredPurchases: [] }],
+      vehicleLoans: [],
+      friends: [],
+      annualPayments: [
+        { id: 'annual-soat', name: 'SOAT', category: 'Transporte', amount: 542700, dueDate: '2026-12-10', frequencyMonths: 12, lastPaidDate: '2025-12-10' }
+      ]
+    };
+
+    const res = applyTransaction(base, {
+      type: 'expense',
+      amount: 544700,
+      date: '2026-12-14',
+      description: 'Seguros Mundial SOAT',
+      category: 'Transporte',
+      targetName: 'Visa LifeMiles',
+      installments: 1
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.transaction.annualPaymentId).toBe('annual-soat');
+    expect(res.state.annualPayments[0].lastPaidDate).toBe('2026-12-14');
+    expect(res.state.annualPayments[0].dueDate).toBe('2027-12-10');
+  });
 });
