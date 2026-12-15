@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { getLocalDateISO, isDuplicateTransaction, parseColombianAmount, parseLocalDate } from '../../src/utils/financialMath.js';
-import { applyTransaction, findCardIndex } from '../../src/utils/transactionEngine.js';
+import { applyTransaction, findCardIndex, findLoanIndex } from '../../src/utils/transactionEngine.js';
 
 export const ALLOWED_TYPES = new Set(['expense', 'income', 'card_payment', 'loan_payment']);
 export const MAX_INSTALLMENTS = 72;
@@ -155,6 +155,11 @@ export function applyBatch(state, candidates, options = {}) {
       const matchedIdx = findCardIndex(current.cards, tx.targetName);
       if (matchedIdx !== -1) {
         tx.targetName = current.cards[matchedIdx].name;
+      }
+    } else if (tx.type === 'loan_payment' && tx.targetName) {
+      const matchedLoanIdx = findLoanIndex(current.vehicleLoans, tx.targetName);
+      if (matchedLoanIdx !== -1) {
+        tx.targetName = current.vehicleLoans[matchedLoanIdx].name;
       }
     }
 

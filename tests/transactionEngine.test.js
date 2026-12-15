@@ -296,4 +296,30 @@ describe('upsertCardInList y upsertVehicleLoanInList', () => {
     expect(res.state.annualPayments[0].lastPaidDate).toBe('2026-12-14');
     expect(res.state.annualPayments[0].dueDate).toBe('2027-12-10');
   });
+
+  it('empareja loan_payment por subcadena (p. ej. "Banco de Occidente" → "Crédito Vehículo Banco de Occidente")', () => {
+    const base = {
+      balance: 5000000,
+      transactions: [],
+      cards: [],
+      vehicleLoans: [
+        { name: 'Crédito Vehículo Banco de Occidente', totalAmount: 42000000, balance: 22874820, monthlyPayment: 1600000 }
+      ],
+      friends: [],
+      annualPayments: []
+    };
+
+    const res = applyTransaction(base, {
+      type: 'loan_payment',
+      amount: 1600000,
+      date: '2026-12-15',
+      description: 'Pago PSE Banco de Occidente',
+      targetName: 'Banco de Occidente'
+    }, { createMissingTarget: false });
+
+    expect(res.ok).toBe(true);
+    expect(res.transaction.targetName).toBe('Crédito Vehículo Banco de Occidente');
+    expect(res.state.balance).toBe(3400000);
+    expect(res.state.vehicleLoans[0].balance).toBe(21274820);
+  });
 });

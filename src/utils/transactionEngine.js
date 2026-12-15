@@ -92,6 +92,28 @@ export function findCardIndex(cards = [], targetName) {
   return matches.length === 1 ? matches[0] : -1;
 }
 
+/**
+ * Busca un crédito de vehículo por coincidencia exacta, o por subcadena inequívoca
+ * (p. ej. "Banco de Occidente" → "Crédito Vehículo Banco de Occidente").
+ */
+export function findLoanIndex(vehicleLoans = [], targetName = '') {
+  if (!Array.isArray(vehicleLoans) || vehicleLoans.length === 0) return -1;
+  const exact = vehicleLoans.findIndex(item => item && isSameName(item.name, targetName));
+  if (exact !== -1) return exact;
+
+  const targetNorm = normalizeText(targetName);
+  if (!targetNorm || targetNorm.length < 4) return -1;
+
+  const partialMatches = [];
+  vehicleLoans.forEach((item, idx) => {
+    const itemNorm = normalizeText(item?.name || '');
+    if (itemNorm && (itemNorm.includes(targetNorm) || targetNorm.includes(itemNorm))) {
+      partialMatches.push(idx);
+    }
+  });
+  return partialMatches.length === 1 ? partialMatches[0] : -1;
+}
+
 function roundMoney(value) {
   return Math.round(value * 100) / 100;
 }
@@ -323,10 +345,16 @@ export function applyTransaction(state, rawTx, options = {}) {
       const list = listKey === 'cards' ? cards : listKey === 'vehicleLoans' ? vehicleLoans : friends;
       const index = listKey === 'cards'
         ? matchedCardIndex
+        : listKey === 'vehicleLoans'
+        ? findLoanIndex(vehicleLoans, resolvedTargetName)
         : list.findIndex(item => isSameName(item.name, resolvedTargetName));
 
       if (index === -1 && !createMissingTarget) {
         return { ok: false, reason: 'unknown_target', state: current };
+      }
+
+      if (index !== -1 && listKey === 'vehicleLoans') {
+        resolvedTargetName = list[index].name;
       }
 
       // El dinero sale (o entra) completo de la cuenta; la deuda solo se reduce hasta 0.
