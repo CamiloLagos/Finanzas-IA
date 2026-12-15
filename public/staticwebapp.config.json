@@ -12,6 +12,11 @@
       "allowedRoles": ["anonymous"]
     },
     {
+      "route": "/api/apple-pay",
+      "methods": ["POST"],
+      "allowedRoles": ["anonymous"]
+    },
+    {
       "route": "/.auth/login/twitter",
       "statusCode": 404
     },
