@@ -20,6 +20,8 @@ describe('Apple Pay webhook (Shortcuts)', () => {
 
   it('infiere categoría automáticamente según el comercio colombiano', () => {
     expect(inferCategoryFromMerchant('Tienda D1 Palmira')).toBe('Alimentación');
+    expect(inferCategoryFromMerchant('Crepes & Waffles')).toBe('Salidas');
+    expect(inferCategoryFromMerchant('Juan Valdez Cafe')).toBe('Salidas');
     expect(inferCategoryFromMerchant('Farmatodo Colombia')).toBe('Salud');
     expect(inferCategoryFromMerchant('Uber Trip')).toBe('Transporte');
     expect(inferCategoryFromMerchant('Cinemark Pacific Mall')).toBe('Entretenimiento');

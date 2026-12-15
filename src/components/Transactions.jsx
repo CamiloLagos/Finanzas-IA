@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw, ChevronDown, ChevronUp, Receipt } from 'lucide-react';
+import { Plus, Search, Filter, Trash2, Calendar, ArrowUpRight, ArrowDownLeft, ArrowDownRight, Upload, Sparkles, CheckCircle, RefreshCw, ChevronDown, ChevronUp, Receipt, Pencil, Check, X } from 'lucide-react';
 import { parseDocumentWithGemini } from '../services/aiParser';
 import { isDuplicateTransaction, getLocalDateISO } from '../utils/financialMath';
 
@@ -7,6 +7,7 @@ export default function Transactions({
   transactions, 
   cards, 
   onAddTransaction, 
+  onUpdateTransaction,
   onRemoveTransaction,
   geminiApiKey,
   financialState
@@ -27,9 +28,31 @@ export default function Transactions({
   const [filterType, setFilterType] = useState('all');
   const [filterCategory, setFilterCategory] = useState('all');
   const [expandedTxIds, setExpandedTxIds] = useState({});
+  const [editingTxId, setEditingTxId] = useState(null);
+  const [editDraft, setEditDraft] = useState({ date: '', description: '', category: 'Otros' });
 
   const toggleExpandTx = (rowKey) => {
     setExpandedTxIds(prev => ({ ...prev, [rowKey]: !prev[rowKey] }));
+  };
+
+  const startEditTx = (tx) => {
+    setEditingTxId(tx.id);
+    setEditDraft({
+      date: tx.date || '',
+      description: tx.description || '',
+      category: tx.category || 'Otros'
+    });
+  };
+
+  const cancelEditTx = () => {
+    setEditingTxId(null);
+  };
+
+  const saveEditTx = (id) => {
+    if (onUpdateTransaction) {
+      onUpdateTransaction(id, editDraft);
+    }
+    setEditingTxId(null);
   };
 
   // Scanner state
@@ -287,7 +310,8 @@ export default function Transactions({
                       value={category}
                       onChange={(e) => setCategory(e.target.value)}
                     >
-                      <option value="Alimentación">Alimentación</option>
+                      <option value="Alimentación">Alimentación (mercado)</option>
+                      <option value="Salidas">Salidas (restaurantes / cafés)</option>
                       <option value="Transporte">Transporte</option>
                       <option value="Entretenimiento">Entretenimiento</option>
                       <option value="Servicios">Servicios</option>
@@ -610,6 +634,7 @@ export default function Transactions({
           >
             <option value="all">Categorías</option>
             <option value="Alimentación">Alimentación</option>
+            <option value="Salidas">Salidas</option>
             <option value="Transporte">Transporte</option>
             <option value="Entretenimiento">Entretenimiento</option>
             <option value="Servicios">Servicios</option>
@@ -635,7 +660,7 @@ export default function Transactions({
                   <th>Categoría</th>
                   <th>Monto</th>
                   <th>Cuenta/Método</th>
-                  <th style={{ width: '40px' }}></th>
+                  <th style={{ width: '74px' }}></th>
                 </tr>
               </thead>
               <tbody>
@@ -644,57 +669,106 @@ export default function Transactions({
                   const items = Array.isArray(tx.items) ? tx.items : [];
                   const hasItems = items.length > 0;
                   const isExpanded = Boolean(expandedTxIds[rowKey]);
+                  const isEditing = editingTxId !== null && editingTxId === tx.id;
                   return (
                     <Fragment key={rowKey}>
                       <tr>
                         <td style={{ whiteSpace: 'nowrap' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                            <Calendar size={14} color="var(--text-muted)" />
-                            {tx.date}
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: '500' }}>
-                            {tx.description}
-                            {tx.type === 'housing_payment' && tx.fundingSource === 'external' && (
-                              <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '8px' }}>(cesantías / externo: no afecta el saldo)</span>
-                            )}
-                            {tx.installments > 1 && (
-                              <span style={{ fontSize: '11px', color: 'var(--color-purple)', marginLeft: '8px', fontWeight: 'bold' }}>
-                                ({tx.installments} cuotas {tx.interestRate > 0 ? `@ ${tx.interestRate}%` : ''})
-                              </span>
-                            )}
-                          </div>
-                          {hasItems && (
-                            <button
-                              type="button"
-                              onClick={() => toggleExpandTx(rowKey)}
-                              aria-expanded={isExpanded}
-                              style={{
-                                marginTop: '5px',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                padding: '2px 8px',
-                                fontSize: '11px',
-                                fontWeight: '500',
-                                color: 'var(--color-purple)',
-                                background: 'rgba(139, 92, 246, 0.1)',
-                                border: '1px solid rgba(139, 92, 246, 0.25)',
-                                borderRadius: '999px',
-                                cursor: 'pointer'
-                              }}
-                            >
-                              <Receipt size={11} />
-                              {isExpanded ? 'Ocultar detalle' : `Detalle (${items.length} ${items.length === 1 ? 'ítem' : 'ítems'})`}
-                              {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                            </button>
+                          {isEditing ? (
+                            <input
+                              type="date"
+                              className="form-control"
+                              style={{ padding: '4px 6px', fontSize: '12.5px', width: '132px' }}
+                              value={editDraft.date}
+                              onChange={(e) => setEditDraft(prev => ({ ...prev, date: e.target.value }))}
+                            />
+                          ) : (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <Calendar size={14} color="var(--text-muted)" />
+                              {tx.date}
+                            </div>
                           )}
                         </td>
                         <td>
-                          <span className={`badge badge-${(tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'income' : (tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_payback' || tx.type === 'housing_payment') ? 'payment' : 'expense'}`}>
-                            {tx.category}
-                          </span>
+                          {isEditing ? (
+                            <input
+                              type="text"
+                              className="form-control"
+                              style={{ padding: '5px 8px', fontSize: '13px', minWidth: '160px' }}
+                              value={editDraft.description}
+                              onChange={(e) => setEditDraft(prev => ({ ...prev, description: e.target.value }))}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') saveEditTx(tx.id);
+                                if (e.key === 'Escape') cancelEditTx();
+                              }}
+                              autoFocus
+                            />
+                          ) : (
+                            <>
+                              <div style={{ fontWeight: '500' }}>
+                                {tx.description}
+                                {tx.type === 'housing_payment' && tx.fundingSource === 'external' && (
+                                  <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginLeft: '8px' }}>(cesantías / externo: no afecta el saldo)</span>
+                                )}
+                                {tx.installments > 1 && (
+                                  <span style={{ fontSize: '11px', color: 'var(--color-purple)', marginLeft: '8px', fontWeight: 'bold' }}>
+                                    ({tx.installments} cuotas {tx.interestRate > 0 ? `@ ${tx.interestRate}%` : ''})
+                                  </span>
+                                )}
+                              </div>
+                              {hasItems && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExpandTx(rowKey)}
+                                  aria-expanded={isExpanded}
+                                  style={{
+                                    marginTop: '5px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '2px 8px',
+                                    fontSize: '11px',
+                                    fontWeight: '500',
+                                    color: 'var(--color-purple)',
+                                    background: 'rgba(139, 92, 246, 0.1)',
+                                    border: '1px solid rgba(139, 92, 246, 0.25)',
+                                    borderRadius: '999px',
+                                    cursor: 'pointer'
+                                  }}
+                                >
+                                  <Receipt size={11} />
+                                  {isExpanded ? 'Ocultar detalle' : `Detalle (${items.length} ${items.length === 1 ? 'ítem' : 'ítems'})`}
+                                  {isExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </td>
+                        <td>
+                          {isEditing ? (
+                            <select
+                              className="form-control"
+                              style={{ padding: '4px 6px', fontSize: '12.5px', minWidth: '126px' }}
+                              value={editDraft.category}
+                              onChange={(e) => setEditDraft(prev => ({ ...prev, category: e.target.value }))}
+                            >
+                              <option value="Alimentación">Alimentación</option>
+                              <option value="Salidas">Salidas</option>
+                              <option value="Transporte">Transporte</option>
+                              <option value="Entretenimiento">Entretenimiento</option>
+                              <option value="Servicios">Servicios</option>
+                              <option value="Compras">Compras</option>
+                              <option value="Salud">Salud</option>
+                              <option value="Educación">Educación</option>
+                              <option value="Vivienda">Vivienda</option>
+                              <option value="Ingresos">Ingresos</option>
+                              <option value="Otros">Otros</option>
+                            </select>
+                          ) : (
+                            <span className={`badge badge-${(tx.type === 'income' || tx.type === 'friend_receive_payback') ? 'income' : (tx.type === 'card_payment' || tx.type === 'loan_payment' || tx.type === 'friend_payback' || tx.type === 'housing_payment') ? 'payment' : 'expense'}`}>
+                              {tx.category}
+                            </span>
+                          )}
                         </td>
                         <td>
                           <div style={{ 
@@ -718,11 +792,41 @@ export default function Transactions({
                           </span>
                         </td>
                         <td>
-                          <Trash2 
-                            size={15} 
-                            style={{ cursor: 'pointer', color: 'var(--color-red)', opacity: 0.7 }}
-                            onClick={() => onRemoveTransaction(tx.id || idx)}
-                          />
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                            {isEditing ? (
+                              <>
+                                <Check
+                                  size={16}
+                                  title="Guardar cambios"
+                                  style={{ cursor: 'pointer', color: 'var(--color-green)' }}
+                                  onClick={() => saveEditTx(tx.id)}
+                                />
+                                <X
+                                  size={16}
+                                  title="Cancelar"
+                                  style={{ cursor: 'pointer', color: 'var(--text-muted)' }}
+                                  onClick={cancelEditTx}
+                                />
+                              </>
+                            ) : (
+                              <>
+                                {tx.id && onUpdateTransaction && (
+                                  <Pencil
+                                    size={14}
+                                    title="Editar categoría o descripción"
+                                    style={{ cursor: 'pointer', color: 'var(--text-muted)' }}
+                                    onClick={() => startEditTx(tx)}
+                                  />
+                                )}
+                                <Trash2 
+                                  size={15} 
+                                  title="Eliminar movimiento"
+                                  style={{ cursor: 'pointer', color: 'var(--color-red)', opacity: 0.7 }}
+                                  onClick={() => onRemoveTransaction(tx.id || idx)}
+                                />
+                              </>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       {hasItems && isExpanded && (

@@ -17,6 +17,7 @@ import { summarizeHousingProject } from './commitments.js';
 
 export const EXPENSE_CATEGORIES = [
   'Alimentación',
+  'Salidas',
   'Transporte',
   'Entretenimiento',
   'Servicios',

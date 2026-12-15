@@ -274,11 +274,13 @@ export function parseTransactionTextLocal(text, financialState) {
 
   // 3. Categorización del gasto
   if (result.type === 'expense' || (result.type === 'expense' && foundCard)) {
-    if (norm.includes('comida') || norm.includes('almuerzo') || norm.includes('cena') || norm.includes('restaurante') || norm.includes('mercado') || norm.includes('supermercado') || norm.includes('cafe') || norm.includes('desayuno')) {
+    if (norm.includes('restaurante') || norm.includes('almuerzo') || norm.includes('cena') || norm.includes('desayuno') || norm.includes('cafe') || norm.includes('bar') || norm.includes('cerveza') || norm.includes('domicilio') || norm.includes('salida') || norm.includes('hamburguesa') || norm.includes('pizza') || norm.includes('sushi')) {
+      result.category = 'Salidas';
+    } else if (norm.includes('mercado') || norm.includes('supermercado') || norm.includes('comida') || norm.includes('d1') || norm.includes('exito') || norm.includes('carulla') || norm.includes('jumbo')) {
       result.category = 'Alimentación';
     } else if (norm.includes('uber') || norm.includes('taxi') || norm.includes('gasolina') || norm.includes('transporte') || norm.includes('bus') || norm.includes('peaje') || norm.includes('parqueadero') || norm.includes('metro')) {
       result.category = 'Transporte';
-    } else if (norm.includes('cine') || norm.includes('rumba') || norm.includes('fiesta') || norm.includes('netflix') || norm.includes('cerveza') || norm.includes('bar') || norm.includes('concierto') || norm.includes('juego')) {
+    } else if (norm.includes('cine') || norm.includes('rumba') || norm.includes('fiesta') || norm.includes('netflix') || norm.includes('concierto') || norm.includes('juego')) {
       result.category = 'Entretenimiento';
     } else if (norm.includes('luz') || norm.includes('agua') || norm.includes('internet') || norm.includes('gas') || norm.includes('arriendo') || norm.includes('alquiler') || norm.includes('suscripcion') || norm.includes('celular') || norm.includes('telefono')) {
       result.category = 'Servicios';
@@ -394,7 +396,7 @@ ${housingList || 'Ningún proyecto de vivienda configurado.'}
 - Pagos anuales registrados (SOAT, impuestos, seguros...):
 ${annualList || 'Ningún pago anual configurado.'}
 
-Categorías válidas de gastos: "Alimentación", "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Vivienda", "Otros".
+Categorías válidas de gastos: "Alimentación" (solo mercado y supermercados), "Salidas" (restaurantes, cafés, bares, domicilios y salidas), "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Vivienda", "Otros".
 
 Tipos de operación válidos:
 - "expense": Un gasto común (se resta del saldo disponible, a menos que sea con tarjeta de crédito, en cuyo caso aumenta el saldo utilizado de la tarjeta).
@@ -539,7 +541,7 @@ export async function parseDocumentWithGemini(fileData, mimeType, isText, apiKey
   - Tarjetas de crédito existentes para mapear si aplica:
   ${cardsList || 'Ninguna'}
   
-  Categorías válidas de gastos: "Alimentación", "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Otros".
+  Categorías válidas de gastos: "Alimentación" (solo mercado/supermercados), "Salidas" (restaurantes, cafés, bares, domicilios), "Transporte", "Entretenimiento", "Servicios", "Compras", "Salud", "Educación", "Otros".
   
   Tipos de operación válidos:
   - "expense": Gasto (compras, cargos, comisiones, retiros, compras diferidas).

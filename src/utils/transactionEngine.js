@@ -584,6 +584,39 @@ export function revertTransaction(state, id) {
 }
 
 /**
+ * Actualiza metadatos editables de una transacción existente (descripción, categoría, fecha)
+ * sin alterar saldos ni cuotas.
+ */
+export function updateTransaction(state, id, patch = {}) {
+  const current = normalizeState(state);
+  const index = current.transactions.findIndex(t => t && t.id === id);
+  if (index === -1) return { ok: false, reason: 'not_found', state: current };
+
+  const existing = current.transactions[index];
+  const next = { ...existing };
+
+  if (typeof patch.description === 'string' && patch.description.trim()) {
+    next.description = patch.description.trim().slice(0, 140);
+  }
+  if (typeof patch.category === 'string' && patch.category.trim()) {
+    next.category = patch.category.trim();
+  }
+  if (typeof patch.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(patch.date.trim())) {
+    next.date = patch.date.trim();
+  }
+
+  const transactions = current.transactions.map((t, i) => (i === index ? next : t));
+  return {
+    ok: true,
+    transaction: next,
+    state: {
+      ...current,
+      transactions
+    }
+  };
+}
+
+/**
  * Integra en el estado local las transacciones que solo existen en la nube
  * (p. ej. agregadas por la sincronización de correos mientras la app estaba abierta),
  * aplicando su efecto contable y no solo agregándolas a la lista.

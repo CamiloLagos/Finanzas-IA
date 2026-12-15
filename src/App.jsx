@@ -14,6 +14,7 @@ import { calculateInstallmentPayment, getLocalDateISO } from './utils/financialM
 import {
   applyTransaction,
   revertTransaction,
+  updateTransaction,
   mergeRemoteTransactions,
   upsertCardInList,
   upsertVehicleLoanInList
@@ -405,6 +406,14 @@ export default function App() {
     if (result.ok) {
       commitFinancialState(result.state);
     }
+  };
+
+  const handleUpdateTransaction = (id, patch) => {
+    const result = updateTransaction(financialRef.current, id, patch);
+    if (result.ok) {
+      commitFinancialState(result.state);
+    }
+    return result;
   };
 
   // CARD MANAGEMENT
@@ -857,6 +866,7 @@ export default function App() {
             transactions={transactions}
             cards={cards}
             onAddTransaction={handleAddTransaction}
+            onUpdateTransaction={handleUpdateTransaction}
             onRemoveTransaction={handleRemoveTransaction}
             geminiApiKey={geminiApiKey}
             financialState={financialState}

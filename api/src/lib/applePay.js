@@ -6,12 +6,19 @@ import { applyTransaction, findCardIndex } from '../shared/transactionEngine.js'
 
 const CATEGORY_RULES = [
   {
+    category: 'Salidas',
+    keywords: [
+      'restaurante', 'cafe', 'coffee', 'juan valdez', 'starbucks', 'tostao', 'crepes',
+      'mcdonald', 'burger', 'kfc', 'subway', 'pizza', 'dominos', 'frisby', 'corral',
+      'rappi', 'ifood', 'domicilio', 'almuerzo', 'cena', 'desayuno', 'heladeria', 'popsy',
+      'bar', 'discoteca', 'licorera', 'gastrobar', 'parrilla', 'sushi', 'tacos', 'panaderia'
+    ]
+  },
+  {
     category: 'Alimentación',
     keywords: [
-      'd1', 'ara', 'exito', 'carulla', 'jumbo', 'olimpica', 'alkomprar', 'makro', 'price', 'pricesmart',
-      'supermercado', 'mercado', 'restaurante', 'cafe', 'coffee', 'juan valdez', 'starbucks', 'tostao',
-      'crepes', 'mcdonald', 'burger', 'kfc', 'subway', 'pizza', 'dominos', 'panaderia', 'frisby',
-      'corral', 'rappi', 'ifood', 'domicilio', 'almuerzo', 'cena', 'desayuno', 'heladeria', 'popsy'
+      'd1', 'ara', 'exito', 'carulla', 'jumbo', 'olimpica', 'alkomprar', 'makro',
+      'pricesmart', 'supermercado', 'mercado', 'fruver', 'carniceria'
     ]
   },
   {

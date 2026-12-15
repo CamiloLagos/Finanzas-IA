@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   applyTransaction,
   revertTransaction,
+  updateTransaction,
   mergeRemoteTransactions,
   isSameName,
   findCardIndex,
@@ -321,5 +322,25 @@ describe('upsertCardInList y upsertVehicleLoanInList', () => {
     expect(res.transaction.targetName).toBe('Crédito Vehículo Banco de Occidente');
     expect(res.state.balance).toBe(3400000);
     expect(res.state.vehicleLoans[0].balance).toBe(21274820);
+  });
+
+  it('actualiza categoría, descripción y fecha sin alterar saldos', () => {
+    const base = {
+      balance: 1000000,
+      transactions: [
+        { id: 'tx-1', type: 'expense', amount: 85000, date: '2026-12-14', description: 'Crepes', category: 'Alimentación', targetName: '' }
+      ],
+      cards: [],
+      vehicleLoans: [],
+      friends: [],
+      annualPayments: []
+    };
+
+    const res = updateTransaction(base, 'tx-1', { category: 'Salidas', description: 'Crepes & Waffles', date: '2026-12-15' });
+    expect(res.ok).toBe(true);
+    expect(res.transaction.category).toBe('Salidas');
+    expect(res.transaction.description).toBe('Crepes & Waffles');
+    expect(res.transaction.date).toBe('2026-12-15');
+    expect(res.state.balance).toBe(1000000);
   });
 });

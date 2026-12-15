@@ -98,6 +98,7 @@ export default function Dashboard({
 
   const categoryColors = {
     'Alimentación': '#d4a853',
+    'Salidas': '#e58a64',
     'Transporte': '#6b9bd2',
     'Entretenimiento': '#a78bfa',
     'Servicios': '#4ea8a8',
