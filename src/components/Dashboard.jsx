@@ -177,8 +177,9 @@ export default function Dashboard({
 
     // B. Verificar Crédito de Vehículos
     vehicleLoans.forEach(loan => {
+      const loanNameNorm = (loan.name || '').trim().toLowerCase();
       const isPaid = monthlyTransactions.some(t => 
-        t.type === 'loan_payment' && t.targetName === loan.name
+        t.type === 'loan_payment' && (t.targetName || '').trim().toLowerCase() === loanNameNorm
       );
       list.push({
         id: `loan-${loan.name}`,
@@ -196,20 +197,27 @@ export default function Dashboard({
 
     // C. Verificar Cuotas de Tarjetas de Crédito (Diferidos y Compras a 1 Cuota del mes)
     cards.forEach(card => {
+      const cardNameNorm = (card.name || '').trim().toLowerCase();
+      const cardPaymentsThisMonth = monthlyTransactions.filter(t =>
+        t.type === 'card_payment' &&
+        (t.targetName || '').trim().toLowerCase() === cardNameNorm
+      );
+      const totalPaidForCard = cardPaymentsThisMonth.reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
+      const statementMinDue = Number(card.lastStatement?.minDue) || 0;
+
       const deferredItems = card.deferredPurchases || [];
+      let cardInstallmentAmount = 0;
       if (deferredItems.length > 0) {
-        let cardInstallmentAmount = 0;
         deferredItems.forEach(item => {
           const details = calculateInstallmentPayment(item);
           cardInstallmentAmount += details.total;
         });
 
-        // Buscar si ya se liquidó la tarjeta este mes
-        const isPaid = monthlyTransactions.some(t => 
-          t.type === 'card_payment' && 
-          t.description.toLowerCase().includes('abono a diferidos') && 
-          t.targetName && t.targetName.toLowerCase() === card.name.toLowerCase()
-        );
+        // Pagado si se registró "abono a diferidos", o si los pagos del mes cubren la cuota diferida o el mínimo del extracto
+        const isPaid = cardPaymentsThisMonth.some(t =>
+          (t.description || '').toLowerCase().includes('abono a diferidos')
+        ) || (cardInstallmentAmount > 0 && totalPaidForCard >= cardInstallmentAmount * 0.95)
+          || (statementMinDue > 0 && totalPaidForCard >= statementMinDue * 0.95);
 
         list.push({
           id: `card-${card.name}`,
@@ -228,8 +236,7 @@ export default function Dashboard({
       // Compras a 1 cuota de la tarjeta en el ciclo actual
       const singleInstallmentTxs = monthlyTransactions.filter(t => 
         t.type === 'expense' &&
-        t.targetName &&
-        t.targetName.toLowerCase() === card.name.toLowerCase() &&
+        (t.targetName || '').trim().toLowerCase() === cardNameNorm &&
         (!t.installments || t.installments <= 1)
       );
       const singleInstallmentTotal = singleInstallmentTxs.reduce((sum, t) => sum + (parseFloat(t.amount) || 0), 0);
@@ -238,12 +245,13 @@ export default function Dashboard({
         : (deferredItems.length === 0 && card.balance >= 1 ? card.balance : 0);
 
       if (singleCardAmount >= 1) {
-        const isSinglePaid = monthlyTransactions.some(t =>
-          t.type === 'card_payment' &&
-          t.targetName &&
-          t.targetName.toLowerCase() === card.name.toLowerCase() &&
-          !t.description.toLowerCase().includes('abono a diferidos')
-        );
+        const isSinglePaid =
+          (statementMinDue > 0 && totalPaidForCard >= (Number(card.lastStatement?.totalDue) || statementMinDue) * 0.95) ||
+          (deferredItems.length === 0 && totalPaidForCard >= singleCardAmount * 0.95) ||
+          cardPaymentsThisMonth.some(t =>
+            !(t.description || '').toLowerCase().includes('abono a diferidos') &&
+            (parseFloat(t.amount) || 0) >= singleCardAmount * 0.95
+          );
 
         list.push({
           id: `card-single-${card.name}`,

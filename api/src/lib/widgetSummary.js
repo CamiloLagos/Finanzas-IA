@@ -106,6 +106,9 @@ export function buildWidgetSummary(state = {}, options = {}) {
   for (const card of cards) {
     if (!card || !card.name) continue;
     const deferredItems = Array.isArray(card.deferredPurchases) ? card.deferredPurchases : [];
+    const cardPayments = monthlyTransactions.filter(t => t.type === 'card_payment' && isSameName(t.targetName, card.name));
+    const totalPaidForCard = cardPayments.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    const statementMinDue = Number(card.lastStatement?.minDue) || 0;
 
     if (deferredItems.length > 0) {
       let deferredDue = 0;
@@ -117,11 +120,10 @@ export function buildWidgetSummary(state = {}, options = {}) {
           deferredDue += calculateInstallmentPayment(item).total;
         }
       }
-      const isDeferredPaid = monthlyTransactions.some(t =>
-        t.type === 'card_payment' &&
-        String(t.description || '').toLowerCase().includes('abono a diferidos') &&
-        isSameName(t.targetName, card.name)
-      );
+      const isDeferredPaid = cardPayments.some(t =>
+        String(t.description || '').toLowerCase().includes('abono a diferidos')
+      ) || (deferredDue > 0 && totalPaidForCard >= deferredDue * 0.95)
+        || (statementMinDue > 0 && totalPaidForCard >= statementMinDue * 0.95);
       if (!isDeferredPaid && deferredDue > 0) {
         pendingObligations += deferredDue;
       }
@@ -141,11 +143,13 @@ export function buildWidgetSummary(state = {}, options = {}) {
       : (deferredItems.length === 0 && cardBalance >= 1 ? cardBalance : 0);
 
     if (singleDue >= 1) {
-      const isSinglePaid = monthlyTransactions.some(t =>
-        t.type === 'card_payment' &&
-        isSameName(t.targetName, card.name) &&
-        !String(t.description || '').toLowerCase().includes('abono a diferidos')
-      );
+      const isSinglePaid =
+        (statementMinDue > 0 && totalPaidForCard >= (Number(card.lastStatement?.totalDue) || statementMinDue) * 0.95) ||
+        (deferredItems.length === 0 && totalPaidForCard >= singleDue * 0.95) ||
+        cardPayments.some(t =>
+          !String(t.description || '').toLowerCase().includes('abono a diferidos') &&
+          (Number(t.amount) || 0) >= singleDue * 0.95
+        );
       if (!isSinglePaid) {
         pendingObligations += singleDue;
       }
