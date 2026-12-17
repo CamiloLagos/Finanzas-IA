@@ -208,39 +208,34 @@ function buildLockScreenCircular(data) {
   const st = STATUS_STYLE[data.status] || STATUS_STYLE.yellow;
   const w = new ListWidget();
   w.url = APP_URL;
-  w.setPadding(4, 4, 4, 4);
+  w.addAccessoryWidgetBackground = true;
+  w.setPadding(6, 4, 6, 4);
   w.refreshAfterDate = new Date(Date.now() + REFRESH_MINUTES * 60 * 1000);
 
-  const stack = w.addStack();
-  stack.layoutVertically();
-  stack.centerAlignContent();
-
-  const iconRow = stack.addStack();
+  const iconRow = w.addStack();
   iconRow.layoutHorizontally();
   iconRow.addSpacer();
-  addSymbol(iconRow, st.symbol, 13, Color.white());
+  addSymbol(iconRow, st.symbol, 12, Color.white());
   iconRow.addSpacer();
 
-  stack.addSpacer(2);
+  w.addSpacer(2);
 
-  const h = headline(data);
-  const val = (data.forecast && data.forecast.overdueTotal > 0)
-    ? shortCOP(data.forecast.overdueTotal)
-    : shortCOP(data.balance);
+  const overdue = data.forecast && data.forecast.overdueTotal > 0;
+  const val = overdue ? shortCOP(data.forecast.overdueTotal) : shortCOP(data.balance);
 
-  const valRow = stack.addStack();
-  valRow.layoutHorizontally();
-  valRow.addSpacer();
-  const vt = addText(valRow, val.replace(" ", ""), Font.boldRoundedSystemFont(13), Color.white());
+  const vt = w.addText(val.replace(" ", ""));
+  vt.font = Font.boldRoundedSystemFont(13);
+  vt.textColor = Color.white();
+  vt.centerAlignText();
+  vt.lineLimit = 1;
   vt.minimumScaleFactor = 0.55;
-  valRow.addSpacer();
 
-  const subRow = stack.addStack();
-  subRow.layoutHorizontally();
-  subRow.addSpacer();
-  const stxt = addText(subRow, data.forecast && data.forecast.overdueTotal > 0 ? "Vencido" : "FinAI", Font.mediumSystemFont(8.5), Color.white());
+  const stxt = w.addText(overdue ? "Vencido" : "FinAI");
+  stxt.font = Font.mediumSystemFont(8.5);
+  stxt.textColor = Color.white();
   stxt.textOpacity = 0.78;
-  subRow.addSpacer();
+  stxt.centerAlignText();
+  stxt.lineLimit = 1;
 
   return w;
 }
@@ -465,7 +460,9 @@ function buildForFamily(data, stale) {
     case "small": return buildSmallWidget(data, stale);
     case "large":
     case "extraLarge": return buildLargeWidget(data, stale);
-    default: return buildMediumWidget(data, stale);
+    default:
+      if (config.runsInAccessoryWidget) return buildLockScreenCircular(data);
+      return buildMediumWidget(data, stale);
   }
 }
 
