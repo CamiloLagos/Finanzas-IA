@@ -204,10 +204,67 @@ function paydayLine(data) {
 
 /* ---------------------------- tamaños ---------------------------- */
 
+function buildLockScreenCircular(data) {
+  const st = STATUS_STYLE[data.status] || STATUS_STYLE.yellow;
+  const w = new ListWidget();
+  w.url = APP_URL;
+  w.setPadding(4, 4, 4, 4);
+  w.refreshAfterDate = new Date(Date.now() + REFRESH_MINUTES * 60 * 1000);
+
+  const stack = w.addStack();
+  stack.layoutVertically();
+  stack.centerAlignContent();
+
+  const iconRow = stack.addStack();
+  iconRow.layoutHorizontally();
+  iconRow.addSpacer();
+  addSymbol(iconRow, st.symbol, 13, Color.white());
+  iconRow.addSpacer();
+
+  stack.addSpacer(2);
+
+  const h = headline(data);
+  const val = (data.forecast && data.forecast.overdueTotal > 0)
+    ? shortCOP(data.forecast.overdueTotal)
+    : shortCOP(data.balance);
+
+  const valRow = stack.addStack();
+  valRow.layoutHorizontally();
+  valRow.addSpacer();
+  const vt = addText(valRow, val.replace(" ", ""), Font.boldRoundedSystemFont(13), Color.white());
+  vt.minimumScaleFactor = 0.55;
+  valRow.addSpacer();
+
+  const subRow = stack.addStack();
+  subRow.layoutHorizontally();
+  subRow.addSpacer();
+  const stxt = addText(subRow, data.forecast && data.forecast.overdueTotal > 0 ? "Vencido" : "FinAI", Font.mediumSystemFont(8.5), Color.white());
+  stxt.textOpacity = 0.78;
+  subRow.addSpacer();
+
+  return w;
+}
+
+function buildLockScreenInline(data) {
+  const st = STATUS_STYLE[data.status] || STATUS_STYLE.yellow;
+  const w = new ListWidget();
+  w.url = APP_URL;
+  w.refreshAfterDate = new Date(Date.now() + REFRESH_MINUTES * 60 * 1000);
+  const h = headline(data);
+  const row = w.addStack();
+  row.layoutHorizontally();
+  row.centerAlignContent();
+  row.spacing = 4;
+  addSymbol(row, st.symbol, 12, Color.white());
+  addText(row, `FinAI · ${h.label}: ${h.value}`, Font.semiboldSystemFont(12), Color.white());
+  return w;
+}
+
 function buildLockScreenWidget(data) {
   const st = STATUS_STYLE[data.status] || STATUS_STYLE.yellow;
   const w = new ListWidget();
   w.url = APP_URL;
+  w.setPadding(2, 0, 2, 0);
   w.refreshAfterDate = new Date(Date.now() + REFRESH_MINUTES * 60 * 1000);
   const h = headline(data);
 
@@ -215,19 +272,21 @@ function buildLockScreenWidget(data) {
   topRow.layoutHorizontally();
   topRow.centerAlignContent();
   topRow.spacing = 4;
-  addSymbol(topRow, st.symbol, 11, LABEL);
-  addText(topRow, `FinAI · ${sentenceCase(data.label)}`, Font.boldSystemFont(11), LABEL);
+  addSymbol(topRow, st.symbol, 12, Color.white());
+  addText(topRow, `FinAI · ${sentenceCase(data.label)}`, Font.boldSystemFont(12), Color.white());
 
-  addText(w, `${h.label}: ${h.value}`, Font.semiboldSystemFont(11), LABEL);
+  w.addSpacer(2);
+  addText(w, `${h.label}: ${h.value}`, Font.boldRoundedSystemFont(13), Color.white());
 
   const p = data.forecast && data.forecast.nextPayday;
   const first = p && p.payments[0];
-  addText(
+  const line2 = addText(
     w,
-    first ? `${shortDate(p.date)}: ${shortLabel(first.label)}` : `Libre/día: ${formatCOP(data.dailySafeSpend)}`,
-    Font.regularSystemFont(10),
-    SECONDARY
+    first ? `${shortDate(p.date)}: ${shortLabel(first.label)}` : `Disponible: ${shortCOP(data.balance)}`,
+    Font.regularSystemFont(11),
+    Color.white()
   );
+  line2.textOpacity = 0.82;
   return w;
 }
 
@@ -400,6 +459,8 @@ function buildErrorWidget(title, detail) {
 
 function buildForFamily(data, stale) {
   switch (config.widgetFamily) {
+    case "accessoryCircular": return buildLockScreenCircular(data);
+    case "accessoryInline": return buildLockScreenInline(data);
     case "accessoryRectangular": return buildLockScreenWidget(data);
     case "small": return buildSmallWidget(data, stale);
     case "large":
